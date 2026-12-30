@@ -16,6 +16,7 @@ import {
   useReloadOnStorageChange,
   useTabVisibility,
 } from './utilities/visibility'
+import { useGlobalFormKeyboardNavigation } from './hooks/useFormKeyboardNavigation'
 
 import './App.css'
 import './styles/styles.scss'
@@ -181,6 +182,7 @@ const App = () => {
   }, [])
   useTabVisibility()
   useReloadOnStorageChange()
+  useGlobalFormKeyboardNavigation()
 
   //const { domainType } = useDomainManageStore()
   // if (!handleCheckDomain(domainType)) {

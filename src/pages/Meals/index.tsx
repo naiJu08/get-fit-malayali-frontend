@@ -19,6 +19,7 @@ export default function Meals() {
   const [columns, setColumns] = useState<TableColumns[]>([])
   const [createOpen, setCreateOpen] = useState(false)
   const [edit, setEdit] = useState(false)
+  const [duplicate, setDuplicate] = useState(false)
   const [rowData, setRowData] = useState<any>()
   const [deleteMealModal, setDeleteMealModal] = useState(false)
   const [mealToDelete, setMealToDelete] = useState<any>(null)
@@ -47,8 +48,12 @@ export default function Meals() {
 
   const headerProps = { actionTitle: 'Create Food' }
 
-  // TODO: adjust this to your desired create flow
-  const openDrawer = () => setCreateOpen(true)
+  const openDrawer = () => {
+    setEdit(false)
+    setDuplicate(false)
+    setRowData(undefined)
+    setCreateOpen(true)
+  }
 
   const handleRefresh = () => {
     setPageParams({ ...pageParams, page: 1 })
@@ -61,7 +66,15 @@ export default function Meals() {
 
   const openEdit = (row: any) => {
     setRowData(row)
+    setDuplicate(false)
     setEdit(true)
+    setCreateOpen(true)
+  }
+
+  const openDuplicate = (row: any) => {
+    setRowData(row)
+    setEdit(false)
+    setDuplicate(true)
     setCreateOpen(true)
   }
   const { data, isFetching } = useMeals(searchParams)
@@ -248,6 +261,12 @@ export default function Meals() {
               title: 'Edit',
               toolTip: 'Edit',
             },
+            {
+              icon: <Icons name="duplicate-icon" />,
+              action: (row: any) => openDuplicate(row),
+              title: 'Duplicate',
+              toolTip: 'Duplicate Food',
+            },
             ...(isNutritionist || isSuperAdmin
               ? [
                   {
@@ -292,10 +311,12 @@ export default function Meals() {
         handleClose={() => {
           setCreateOpen(false)
           setEdit(false)
+          setDuplicate(false)
           setRowData(undefined)
         }}
         handleRefresh={handleRefresh}
         edit={edit}
+        duplicate={duplicate}
         rowData={rowData}
       />
       <ConfirmDeleteModal

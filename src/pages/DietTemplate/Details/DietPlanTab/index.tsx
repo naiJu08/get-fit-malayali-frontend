@@ -18,14 +18,7 @@ import { checkPermissions } from '../../../../layout/store'
 import { useAuthStore } from '../../../../store/authStore'
 import { useDeleteDietPlan, useDietPlans } from './api'
 import DietPlanForm from './create'
-
-const toTitleCase = (value?: string | null) => {
-  if (!value) return ''
-  return value
-    .toString()
-    .toLowerCase()
-    .replace(/\b([a-z])/g, (letter) => letter.toUpperCase())
-}
+import { groupDietPlanItems } from '../../../../utilities/dietPlanGrouping'
 
 const normalizeDayKeyParam = (value?: string | null) => {
   if (!value) return ''
@@ -578,69 +571,95 @@ function DietPlanContent({
           const items = Array.isArray(row?.items) ? (row.items as any[]) : []
           let label: any = row?.meal_name ?? ''
           if (items.length > 0) {
-            const parsed = items
-              .map((it: any) => {
-                const name = it?.meal_name ?? ''
-                const reqRaw = (it?.requirement ?? it?.key_requirement ?? '')
-                  .toString()
-                  .toLowerCase()
-                const req =
-                  reqRaw === 'mandatory'
-                    ? 'mandatory'
-                    : reqRaw === 'optional'
-                      ? 'optional'
-                      : ''
-                return { name, req }
-              })
-              .filter((p: any) => Boolean(p.name))
+            const grouped = groupDietPlanItems(items)
 
-            const mandatory = parsed
-              .filter((p: any) => p.req === 'mandatory')
-              .map((p: any) => p.name)
-            const optional = parsed
-              .filter((p: any) => p.req === 'optional')
-              .map((p: any) => p.name)
-
-            const nodes: Array<string | JSX.Element> = []
-            if (mandatory.length) {
-              mandatory.forEach((name: string, idx: number) => {
-                if (idx > 0)
-                  nodes.push(
-                    <span
-                      className="text-green-600 font-semibold"
-                      key={`m-sep-${idx}`}
-                    >
-                      {' '}
-                      +{' '}
-                    </span>
-                  )
-                nodes.push(<span key={`m-${idx}`}>{name}</span>)
-              })
-            }
-
-            if (optional.length) {
-              if (nodes.length)
-                nodes.push(
-                  <span className="font-semibold" key={`comma-sep`}>
-                    {', '}
+            const renderEntryNode = (entry: any, keyPrefix: string) => {
+              if (entry.type === 'combination') {
+                const memberNames = entry.items
+                  .map((it: any) => String(it?.meal_name ?? '').trim())
+                  .filter(Boolean)
+                if (memberNames.length === 0) return null
+                return (
+                  <span
+                    key={keyPrefix}
+                    className="inline-flex flex-wrap items-center gap-1 rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-indigo-900"
+                  >
+                    {memberNames.map((n: string, i: number) => (
+                      <span key={`${keyPrefix}-m-${i}`}>
+                        {i > 0 && (
+                          <span className="font-bold text-indigo-600 mx-0.5">
+                            +
+                          </span>
+                        )}
+                        {n}
+                      </span>
+                    ))}
                   </span>
                 )
-              optional.forEach((name: string, idx: number) => {
-                if (idx > 0)
-                  nodes.push(
-                    <span
-                      className="text-orange-600 font-semibold"
-                      key={`o-sep-${idx}`}
-                    >
-                      {' '}
-                      or{' '}
-                    </span>
-                  )
-                nodes.push(<span key={`o-${idx}`}>{name}</span>)
-              })
+              }
+              const name = String(entry.item?.meal_name ?? '').trim()
+              if (!name) return null
+              return <span key={keyPrefix}>{name}</span>
             }
 
-            label = <span>{nodes}</span>
+            const mandatoryEntries = grouped.filter(
+              (e) => e.requirement === 'mandatory'
+            )
+            const optionalEntries = grouped.filter(
+              (e) => e.requirement === 'optional'
+            )
+
+            const primaryNodes: Array<JSX.Element> = []
+            mandatoryEntries.forEach((entry, idx) => {
+              const node = renderEntryNode(entry, `m-${idx}`)
+              if (!node) return
+              if (primaryNodes.length > 0) {
+                primaryNodes.push(
+                  <span
+                    className="text-green-600 font-semibold"
+                    key={`m-sep-${idx}`}
+                  >
+                    {' '}
+                    AND{' '}
+                  </span>
+                )
+              }
+              primaryNodes.push(node)
+            })
+
+            const optionalNodes: Array<JSX.Element> = []
+            optionalEntries.forEach((entry, idx) => {
+              const node = renderEntryNode(entry, `o-${idx}`)
+              if (!node) return
+              if (optionalNodes.length > 0) {
+                optionalNodes.push(
+                  <span
+                    className="text-orange-600 font-semibold"
+                    key={`o-sep-${idx}`}
+                  >
+                    {' '}
+                    OR{' '}
+                  </span>
+                )
+              }
+              optionalNodes.push(node)
+            })
+
+            label = (
+              <div className="flex flex-col gap-1 whitespace-normal">
+                {primaryNodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {primaryNodes}
+                  </div>
+                )}
+                {optionalNodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 text-orange-700">
+                    <span className="font-semibold">Optional: </span>
+                    {optionalNodes}
+                  </div>
+                )}
+              </div>
+            )
           }
           return { cell: label }
         },
@@ -672,7 +691,7 @@ function DietPlanContent({
 
   const tableTitle = viewingDay
     ? `Day ${selectedDayMeta?.day_number || (selectedDayKey.startsWith('number:') ? selectedDayKey.slice(7) : '')} - Meals`
-    : toTitleCase(templateName || 'Diet Plans')
+    : templateName || 'Diet Plans'
 
   const aggregatedActions = [
     {

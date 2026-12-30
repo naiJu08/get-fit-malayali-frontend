@@ -102,6 +102,7 @@ export default function CustomDrawer(props: Props) {
       >
         <div
           ref={drawerRef}
+          data-form-nav-scope="true"
           className={`${className} flex flex-col overflow-auto h-full`}
         >
           <div

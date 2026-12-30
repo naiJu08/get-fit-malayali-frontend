@@ -166,7 +166,10 @@ const RecipeDetail: React.FC = () => {
       ['Size', safeStr(recipe?.size)],
       [
         'Total Calories',
-        String(recipe?.nutrition?.calories ?? recipe?.calories ?? '--'),
+        formatWithUnit(
+          recipe?.nutrition?.calories ?? recipe?.calories,
+          ' kcal'
+        ),
       ],
     ]
 
@@ -181,20 +184,23 @@ const RecipeDetail: React.FC = () => {
       addField('', recipe?.description)
     }
 
-    // Nutrition Information Section
+    // Nutrition Value Section
     yPosition += 10 // Add consistent top spacing
-    addSection('Nutrition Information')
+    addSection('Nutrition Value')
 
     // Create nutrition table
     const nutritionData = [
       ['Nutrient', 'Amount'],
-      ['Protein', safeStr(recipe?.nutrition?.protein)],
-      ['Carbohydrates', safeStr(recipe?.nutrition?.carbs)],
-      ['Fat', safeStr(recipe?.nutrition?.fat)],
-      ['Fiber', safeStr(recipe?.nutrition?.fiber)],
+      ['Protein', formatWithUnit(recipe?.nutrition?.protein, ' g')],
+      ['Carbohydrates', formatWithUnit(recipe?.nutrition?.carbs, ' g')],
+      ['Fat', formatWithUnit(recipe?.nutrition?.fat, ' g')],
+      ['Fiber', formatWithUnit(recipe?.nutrition?.fiber, ' g')],
       [
         'Total Calories',
-        String(recipe?.nutrition?.calories ?? recipe?.calories ?? '--'),
+        formatWithUnit(
+          recipe?.nutrition?.calories ?? recipe?.calories,
+          ' kcal'
+        ),
       ],
     ]
 
@@ -608,27 +614,27 @@ const RecipeDetail: React.FC = () => {
             </div>
 
             <div className="border rounded-lg p-3 bg-white">
-              <div className="text-xs text-gray-500 mb-2">Nutrition</div>
+              <div className="text-xs text-gray-500 mb-2">Nutrition Value</div>
               <div className="grid grid-cols-2 gap-2 text-sm">
                 <div>
                   <span className="text-gray-500">Total calories: </span>
-                  {safeStr(recipe?.nutrition?.calories)}
+                  {formatWithUnit(recipe?.nutrition?.calories, ' kcal')}
                 </div>
                 <div>
                   <span className="text-gray-500">Protein: </span>
-                  {safeStr(recipe?.nutrition?.protein)}
+                  {formatWithUnit(recipe?.nutrition?.protein, ' g')}
                 </div>
                 <div>
                   <span className="text-gray-500">Carbs: </span>
-                  {safeStr(recipe?.nutrition?.carbs)}
+                  {formatWithUnit(recipe?.nutrition?.carbs, ' g')}
                 </div>
                 <div>
                   <span className="text-gray-500">Fat: </span>
-                  {safeStr(recipe?.nutrition?.fat)}
+                  {formatWithUnit(recipe?.nutrition?.fat, ' g')}
                 </div>
                 <div>
                   <span className="text-gray-500">Fiber: </span>
-                  {safeStr(recipe?.nutrition?.fiber)}
+                  {formatWithUnit(recipe?.nutrition?.fiber, ' g')}
                 </div>
               </div>
             </div>
@@ -740,6 +746,11 @@ function DetailItem({ label, value }: { label: string; value: any }) {
 function safeStr(v: any) {
   if (v === null || v === undefined || v === '') return '--'
   return String(v)
+}
+
+function formatWithUnit(v: any, unit: string) {
+  if (v === null || v === undefined || v === '') return '--'
+  return `${v}${unit}`
 }
 
 function capitalizeFirstLetters(html: string): string {

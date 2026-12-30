@@ -118,10 +118,7 @@ export const getColumns = ({
       // colWidth: 250,
       renderCell: (row: any) => {
         const value = getNestedProperty(row, 'name')
-        const raw = typeof value === 'string' ? value : ''
-        const display = raw
-          ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase()
-          : ''
+        const display = typeof value === 'string' ? value : ''
         if (!disableNameLink && onNameClick) {
           return {
             cell: (

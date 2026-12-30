@@ -46,7 +46,7 @@ export default function DetailTab({
         </div>
       )}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <DetailItem label="Name" value={capitalizeFirst(template?.name)} />
+        <DetailItem label="Name" value={template?.name} />
 
         <DetailItem label="Duration (Days)" value={template?.duration_days} />
         <DetailItem
@@ -126,10 +126,4 @@ function DetailItem({ label, value }: { label: string; value: any }) {
 function safeStr(v: any) {
   if (v === null || v === undefined || v === '') return '--'
   return String(v)
-}
-
-function capitalizeFirst(v: any) {
-  const s = safeStr(v)
-  if (s === '--') return s
-  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()
 }

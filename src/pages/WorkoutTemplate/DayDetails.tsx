@@ -470,6 +470,9 @@ export default function WorkoutPlanDetails() {
     Array<number | string>
   >([])
   const [selectedSubcategories, setSelectedSubcategories] = useState<any[]>([])
+  const [selectedWorkoutNames, setSelectedWorkoutNames] = useState<
+    Array<{ id: string; name: string }>
+  >([])
   const subcategoryLookupRef = useRef<Record<string, any>>({})
   const prefillAppliedRef = useRef(false)
   const drawerSelectionInitializedRef = useRef(false)
@@ -496,6 +499,7 @@ export default function WorkoutPlanDetails() {
     setSelectedCategoryId(undefined)
     setSelectedCategoryIds([])
     setSelectedSubcategories([])
+    setSelectedWorkoutNames([])
     setSelectedWorkouts([])
     setWorkoutCounts({})
     prefillAppliedRef.current = false
@@ -523,6 +527,7 @@ export default function WorkoutPlanDetails() {
     setSelectedCategoryId(undefined)
     setSelectedCategoryIds([])
     setSelectedSubcategories([])
+    setSelectedWorkoutNames([])
     prefillAppliedRef.current = false
     drawerSelectionInitializedRef.current = false
     selectAllNextWorkoutsRef.current = false
@@ -939,7 +944,7 @@ export default function WorkoutPlanDetails() {
     }
   )
 
-  const workouts = useMemo(() => {
+  const categorySubcategoryWorkouts = useMemo(() => {
     const raw = (workoutsResp as any)?.workouts ?? []
     if (!selectedSubcategoryIds.length) return raw
 
@@ -967,6 +972,72 @@ export default function WorkoutPlanDetails() {
       return selectedSubcategoryIds.map(String).includes(String(wSubId))
     })
   }, [workoutsResp, selectedSubcategoryIds, subcategoryParentMap])
+
+  const isWorkoutNameFilterActive =
+    selectedCategoryIds.length > 0 && selectedSubcategoryIds.length > 0
+
+  const workoutNameOptions = useMemo(() => {
+    if (!isWorkoutNameFilterActive) return []
+    const map = new Map<string, { id: string; name: string }>()
+    categorySubcategoryWorkouts.forEach((w: any) => {
+      const rawName = String(w?.name || '').trim()
+      if (!rawName) return
+      const key = rawName.toLowerCase()
+      if (!map.has(key)) {
+        map.set(key, { id: key, name: rawName })
+      }
+    })
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name))
+  }, [categorySubcategoryWorkouts, isWorkoutNameFilterActive])
+
+  const workoutNameOptionsKey = useMemo(
+    () => workoutNameOptions.map((opt) => opt.id).join('|'),
+    [workoutNameOptions]
+  )
+
+  useEffect(() => {
+    if (!isWorkoutNameFilterActive) {
+      setSelectedWorkoutNames((prev) => (prev.length ? [] : prev))
+      return
+    }
+    if (workoutsLoading) return
+
+    const validIds = new Set(workoutNameOptions.map((opt) => opt.id))
+    setSelectedWorkoutNames((prev) => {
+      const next = prev.filter((item) => validIds.has(item.id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [isWorkoutNameFilterActive, workoutsLoading, workoutNameOptions])
+
+  const workouts = useMemo(() => {
+    if (!isWorkoutNameFilterActive || selectedWorkoutNames.length === 0) {
+      return categorySubcategoryWorkouts
+    }
+
+    const selectedNameKeys = new Set(
+      selectedWorkoutNames
+        .map((item) =>
+          String(item?.id ?? item?.name ?? '')
+            .trim()
+            .toLowerCase()
+        )
+        .filter(Boolean)
+    )
+
+    if (selectedNameKeys.size === 0) return categorySubcategoryWorkouts
+
+    return categorySubcategoryWorkouts.filter((w: any) =>
+      selectedNameKeys.has(
+        String(w?.name || '')
+          .trim()
+          .toLowerCase()
+      )
+    )
+  }, [
+    categorySubcategoryWorkouts,
+    isWorkoutNameFilterActive,
+    selectedWorkoutNames,
+  ])
 
   const collectAllVisibleWorkouts = useCallback((list: any[]) => {
     if (!Array.isArray(list) || list.length === 0) return []
@@ -1390,6 +1461,7 @@ export default function WorkoutPlanDetails() {
       setSelectedCategoryId(undefined)
       setSelectedCategoryIds([])
       setSelectedSubcategories([])
+      setSelectedWorkoutNames([])
       prefillAppliedRef.current = false
       drawerSelectionInitializedRef.current = false
       selectAllNextWorkoutsRef.current = false
@@ -1468,6 +1540,7 @@ export default function WorkoutPlanDetails() {
                 setAssignOpen(true)
                 setWpSearch('')
                 setWpPage(1)
+                setSelectedWorkoutNames([])
               }}
             >
               Add
@@ -1606,6 +1679,7 @@ export default function WorkoutPlanDetails() {
                       setSelectedCategoryId(ids[0] || undefined)
                       if (categoryActuallyChanged) {
                         setSelectedSubcategories([])
+                        setSelectedWorkoutNames([])
                       } else {
                         setSelectedSubcategories(remainingSubcategories)
                       }
@@ -1737,6 +1811,54 @@ export default function WorkoutPlanDetails() {
                       if (assignOpen && prevKey !== nextKey) {
                         userSelectionTouchedRef.current = true
                       }
+                    }}
+                  />
+                </div>
+                <div
+                  className={`flex-1 min-w-[220px] ${
+                    !isWorkoutNameFilterActive
+                      ? 'opacity-60 cursor-not-allowed'
+                      : ''
+                  }`}
+                  title={
+                    !isWorkoutNameFilterActive
+                      ? 'Select category and subcategory first'
+                      : undefined
+                  }
+                >
+                  <AutoComplete
+                    key={`workout-name-${isWorkoutNameFilterActive}-${workoutNameOptionsKey}`}
+                    placeholder="Search workout name"
+                    desc="name"
+                    descId="id"
+                    type="auto_suggestion"
+                    isMultiple={true}
+                    selectedItems={selectedWorkoutNames}
+                    data={workoutNameOptions}
+                    value={''}
+                    disabled={!isWorkoutNameFilterActive}
+                    notDataMessage="No workouts found"
+                    name="assign_workout_name"
+                    onChange={(value?: any | any[]) => {
+                      const list = Array.isArray(value)
+                        ? value
+                        : value
+                          ? [value]
+                          : []
+                      const normalized = list
+                        .map((item: any) => {
+                          if (!item) return null
+                          const name = String(
+                            item?.name ?? item?.value ?? ''
+                          ).trim()
+                          const id = String(
+                            item?.id ?? name.toLowerCase()
+                          ).trim()
+                          if (!id || !name) return null
+                          return { id, name }
+                        })
+                        .filter(Boolean) as Array<{ id: string; name: string }>
+                      setSelectedWorkoutNames(normalized)
                     }}
                   />
                 </div>
