@@ -138,12 +138,17 @@ const TextField: React.FC<TextFieldProps> = ({
     }
   }
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return
+
     if (digitsOnly) {
       const allowedKeys = [
         'Backspace',
         'Delete',
         'ArrowLeft',
         'ArrowRight',
+        'ArrowUp',
+        'ArrowDown',
+        'Enter',
         'Tab',
         'Home',
         'End',
@@ -161,6 +166,9 @@ const TextField: React.FC<TextFieldProps> = ({
       'Delete',
       'ArrowLeft',
       'ArrowRight',
+      'ArrowUp',
+      'ArrowDown',
+      'Enter',
       'Tab',
       'Home',
       'End',

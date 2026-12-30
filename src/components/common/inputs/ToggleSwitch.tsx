@@ -13,7 +13,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
 
   const handleToggle = () => {
     if (!disabled) {
-      const newChecked = !isChecked
+      const newChecked = !(checked ?? isChecked)
       setIsChecked(newChecked)
       onChange(newChecked)
     }

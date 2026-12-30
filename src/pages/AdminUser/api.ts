@@ -262,6 +262,9 @@ export const dietOverridesBulk = (
         meal_id: number | string
         quantity: number
         requirement?: 'mandatory' | 'optional'
+        combination_group?: string | null
+        combination_name?: string | null
+        position?: number
       }>
     }>
   }

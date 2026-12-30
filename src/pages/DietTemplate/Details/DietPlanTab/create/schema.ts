@@ -8,7 +8,7 @@ const toNumberOrZero = (value: unknown) => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-const mealItemSchema = z
+const subMealSchema = z
   .object({
     meal_id: z
       .union([z.number(), z.string()])
@@ -16,48 +16,11 @@ const mealItemSchema = z
     count: z
       .union([z.number(), z.string()])
       .transform((v) => toNumberOrZero(v)),
-    requirement: z.enum(['Optional', 'Mandatory']).default('Optional'),
-    protein: z
-      .union([z.number(), z.string()])
-      .transform((v) =>
-        v === '' || v === null || v === undefined ? '' : Number(v)
-      )
-      .optional()
-      .or(z.literal('')),
-    carbs: z
-      .union([z.number(), z.string()])
-      .transform((v) =>
-        v === '' || v === null || v === undefined ? '' : Number(v)
-      )
-      .optional()
-      .or(z.literal('')),
-    fat: z
-      .union([z.number(), z.string()])
-      .transform((v) =>
-        v === '' || v === null || v === undefined ? '' : Number(v)
-      )
-      .optional()
-      .or(z.literal('')),
-    fiber: z
-      .union([z.number(), z.string()])
-      .transform((v) =>
-        v === '' || v === null || v === undefined ? '' : Number(v)
-      )
-      .optional()
-      .or(z.literal('')),
-    total_calories: z
-      .union([z.number(), z.string()])
-      .transform((v) =>
-        v === '' || v === null || v === undefined ? '' : Number(v)
-      )
-      .optional()
-      .or(z.literal('')),
   })
   .superRefine((val, ctx) => {
     const hasMeal = Number.isFinite(val.meal_id) && val.meal_id > 0
     const hasCount = Number.isFinite(val.count) && val.count > 0
 
-    // If meal is selected but count is missing/invalid
     if (hasMeal && !hasCount) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -66,7 +29,6 @@ const mealItemSchema = z
       })
     }
 
-    // If count is provided but meal is missing
     if (!hasMeal && hasCount) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -74,6 +36,79 @@ const mealItemSchema = z
         path: ['meal_id'],
       })
     }
+  })
+
+const mealEntrySchema = z
+  .object({
+    entry_type: z.enum(['single', 'combination']).default('single'),
+    combination_group: z.string().optional().default(''),
+    combination_name: z.string().optional().default(''),
+    requirement: z.enum(['Optional', 'Mandatory']).default('Optional'),
+    // Single-meal fields
+    meal_id: z
+      .union([z.number(), z.string()])
+      .transform((v) => toNumberOrZero(v))
+      .optional()
+      .default(0),
+    count: z
+      .union([z.number(), z.string()])
+      .transform((v) => toNumberOrZero(v))
+      .optional()
+      .default(1),
+    // Combination sub-items
+    items: z.array(subMealSchema).optional().default([]),
+  })
+  .superRefine((val, ctx) => {
+    if (val.entry_type === 'single') {
+      const hasMeal = Number.isFinite(val.meal_id) && val.meal_id > 0
+      const hasCount = Number.isFinite(val.count) && val.count > 0
+
+      if (hasMeal && !hasCount) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Intake quantity must be at least 1',
+          path: ['count'],
+        })
+      }
+
+      if (!hasMeal && hasCount) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Meal name is required',
+          path: ['meal_id'],
+        })
+      }
+      return
+    }
+
+    // Combination entry validation
+    const subItems = Array.isArray(val.items) ? val.items : []
+    if (subItems.length < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'A combination must include at least 2 meals',
+        path: ['items'],
+      })
+    }
+
+    subItems.forEach((sub, subIdx) => {
+      const hasMeal = Number.isFinite(sub.meal_id) && sub.meal_id > 0
+      const hasCount = Number.isFinite(sub.count) && sub.count > 0
+      if (!hasMeal) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Meal name is required',
+          path: ['items', subIdx, 'meal_id'],
+        })
+      }
+      if (!hasCount) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Intake quantity must be at least 1',
+          path: ['items', subIdx, 'count'],
+        })
+      }
+    })
   })
 
 export const dietPlanFormSchema = z.object({
@@ -88,10 +123,6 @@ export const dietPlanFormSchema = z.object({
   sequence_number: z
     .union([z.number(), z.string()])
     .transform((v) => Number(v)),
-  // .refine(
-  //   (v) => Number.isFinite(v) && v >= 1,
-  //   'Sequence number must be >= 1'
-  // ),
   meal_time: z.string().min(1, 'Meal time is required'),
   meal_time_time: z.string().optional().or(z.literal('')),
   notes: z.string().optional().or(z.literal('')),
@@ -137,7 +168,7 @@ export const dietPlanFormSchema = z.object({
     )
     .optional()
     .or(z.literal('')),
-  meals: z.array(mealItemSchema).optional().default([]),
+  entries: z.array(mealEntrySchema).optional().default([]),
 })
 
 export type DietPlanSchema = z.infer<typeof dietPlanFormSchema>

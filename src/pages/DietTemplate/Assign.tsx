@@ -34,15 +34,6 @@ interface DietTemplateCategory {
   name: string
 }
 
-const toTitleCase = (str?: string) => {
-  if (!str) return ''
-  return str
-    .toLowerCase()
-    .split(' ')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ')
-}
-
 export default function DietTemplateAssign({
   subscriptionId,
   currentName,
@@ -258,7 +249,7 @@ export default function DietTemplateAssign({
                           : undefined
                       }
                     >
-                      {toTitleCase(currentName)}
+                      {currentName}
                     </span>
                     {currentTemplateId && (
                       <button
@@ -338,7 +329,7 @@ export default function DietTemplateAssign({
         actionLoader={assigning}
         actionLabel={
           selectedTemplate
-            ? `Assign "${toTitleCase(selectedTemplate.name)}"`
+            ? `Assign "${selectedTemplate.name}"`
             : currentName
               ? 'Update Template'
               : 'Assign Template'
@@ -355,7 +346,7 @@ export default function DietTemplateAssign({
                 </h4>
                 <p className="text-[11px] text-gray-500">
                   {currentName
-                    ? `Replacing active template: ${toTitleCase(currentName)}`
+                    ? `Replacing active template: ${currentName}`
                     : 'Choose a diet template to assign to this subscription'}
                 </p>
               </div>
@@ -550,7 +541,7 @@ export default function DietTemplateAssign({
                       {/* Card Content Details */}
                       <div className="space-y-1.5">
                         <h4 className="text-sm font-bold text-gray-900 line-clamp-1 group-hover:text-primaryGreen transition-colors">
-                          {toTitleCase(template.name) || 'Untitled Template'}
+                          {template.name || 'Untitled Template'}
                         </h4>
 
                         {/* Minimal Trimmed Description Preview */}

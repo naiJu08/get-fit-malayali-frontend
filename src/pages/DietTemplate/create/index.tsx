@@ -71,11 +71,6 @@ export default function CreateAdmin({
   setEditViewIndicator,
 }: Props) {
   const navigate = useNavigate()
-  const titleCase = (value?: string | null) => {
-    const str = value ?? ''
-    if (!str) return ''
-    return str.charAt(0).toUpperCase() + str.slice(1).toLowerCase()
-  }
   const textField = (
     name: string,
     label: string,
@@ -179,7 +174,7 @@ export default function CreateAdmin({
     if (edit && rowData) {
       methods.reset({
         ...defaultFormValues,
-        name: titleCase(rowData?.name ?? ''),
+        name: rowData?.name ?? '',
         description: rowData?.description ?? '',
         duration_days: parseDurationDays(rowData?.duration_days) || 7,
         diet_template_category: getTemplateCategoryName(rowData),

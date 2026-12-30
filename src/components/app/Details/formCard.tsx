@@ -118,6 +118,7 @@ const FormCard = ({
         <div
           ref={parentDivRef}
           key={index}
+          data-form-nav-scope="true"
           className={`bg-white border border-grey-light rounded-md w-full relative ${item.hide && 'hidden'}`}
         >
           {!item.hide && (

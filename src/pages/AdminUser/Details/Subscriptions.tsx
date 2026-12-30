@@ -38,6 +38,12 @@ import {
   confirmClientPackageCycle,
 } from '../../Sales/api'
 import jsPDF from 'jspdf'
+import {
+  calculateItemNutrition,
+  DietPlanEntry,
+  getComboDisplayLabel,
+  groupDietPlanItems,
+} from '../../../utilities/dietPlanGrouping'
 import { getErrorMessage } from '../../../utilities/parsers'
 
 type DayDetailTab = 'diet' | 'workout' | 'yoga' | 'meditation'
@@ -4491,26 +4497,42 @@ export default function Subscriptions({
           yPosition += 8
 
           if (dietPlan.items && Array.isArray(dietPlan.items)) {
-            dietPlan.items.forEach((item: any) => {
-              checkPageBreak(15)
+            const groupedEntries = groupDietPlanItems(dietPlan.items)
+            const primaryEntries = groupedEntries.filter(
+              (entry) => entry.requirement === 'mandatory'
+            )
+            const optionalEntries = groupedEntries.filter(
+              (entry) => entry.requirement === 'optional'
+            )
 
-              const reqLabel =
-                item.requirement === 'mandatory'
-                  ? '(Mandatory)'
-                  : item.requirement === 'optional'
-                    ? '(Optional)'
-                    : ''
+            const estimateEntryHeight = (entry: DietPlanEntry<any>) => {
+              if (entry.type === 'combination') {
+                // Header (5) + each member item (5) + combined totals (6) + bottom gap (2)
+                return 5 + entry.items.length * 5 + 8
+              }
+              return entry.item?.per_serving ? 15 : 11
+            }
+
+            const renderMealItem = (
+              item: any,
+              bulletX: number,
+              detailX: number
+            ) => {
               const servingInfo = item.serving_unit
                 ? `${item.quantity} ${item.serving_unit}`
                 : `${item.quantity} units`
-              const caloriesInfo = item.per_serving?.calories || 0
+              const nut = calculateItemNutrition(
+                item,
+                Number(item?.quantity) || 1
+              )
 
               // Item name
               pdf.setFont('helvetica', 'bold')
               pdf.setFontSize(9)
+              pdf.setTextColor(0, 0, 0)
               pdf.text(
-                `• ${item.meal_name || 'Unknown Item'} ${reqLabel}`,
-                marginX + 8,
+                `• ${item.meal_name || 'Unknown Item'}`,
+                bulletX,
                 yPosition
               )
               yPosition += 5
@@ -4520,22 +4542,17 @@ export default function Subscriptions({
               pdf.setFontSize(8)
               pdf.setTextColor(100, 100, 100)
               pdf.text(
-                `Quantity: ${servingInfo}  |  Calories: ${caloriesInfo} kcal`,
-                marginX + 12,
+                `Quantity: ${servingInfo}  |  Calories: ${nut.calories} kcal`,
+                detailX,
                 yPosition
               )
               yPosition += 4
 
               // Calorie breakdown
               if (item.per_serving) {
-                const protein = item.per_serving.protein || 0
-                const carbs = item.per_serving.carbs || 0
-                const fat = item.per_serving.fat || 0
-                const fiber = item.per_serving.fiber || 0
-
                 pdf.text(
-                  `Protein: ${protein}g  |  Carbs: ${carbs}g  |  Fat: ${fat}g  |  Fiber: ${fiber}g`,
-                  marginX + 12,
+                  `Protein: ${nut.protein}g  |  Carbs: ${nut.carbs}g  |  Fat: ${nut.fat}g  |  Fiber: ${nut.fiber}g`,
+                  detailX,
                   yPosition
                 )
                 yPosition += 6
@@ -4543,7 +4560,189 @@ export default function Subscriptions({
                 yPosition += 2
               }
               pdf.setTextColor(0, 0, 0)
+            }
+
+            const renderEntry = (
+              entry: DietPlanEntry<any>,
+              bulletX: number,
+              detailX: number
+            ) => {
+              if (entry.type === 'single') {
+                renderMealItem(entry.item, bulletX, detailX)
+                return
+              }
+
+              // Combination entry
+              const comboTitle = getComboDisplayLabel(entry.items, entry.name)
+              pdf.setFont('helvetica', 'bold')
+              pdf.setFontSize(9)
+              pdf.setTextColor(
+                pdfPalette.dark[0],
+                pdfPalette.dark[1],
+                pdfPalette.dark[2]
+              )
+              pdf.text(`• [Combo] ${comboTitle}`, bulletX, yPosition)
+              pdf.setTextColor(0, 0, 0)
+              yPosition += 5
+
+              // Member foods joined with +
+              pdf.setFont('helvetica', 'normal')
+              pdf.setFontSize(8)
+              entry.items.forEach((member: any, mIdx: number) => {
+                const servingInfo = member.serving_unit
+                  ? `${member.quantity} ${member.serving_unit}`
+                  : `${member.quantity} units`
+                const nut = calculateItemNutrition(
+                  member,
+                  Number(member?.quantity) || 1
+                )
+                const prefix = mIdx === 0 ? '   ' : ' + '
+                pdf.setTextColor(40, 40, 40)
+                pdf.text(
+                  `${prefix}${member.meal_name || 'Unknown Item'} — ${servingInfo} (${nut.calories} kcal)`,
+                  detailX,
+                  yPosition
+                )
+                yPosition += 5
+              })
+
+              // Combined nutrition summary
+              pdf.setFont('helvetica', 'bold')
+              pdf.setFontSize(8)
+              pdf.setTextColor(80, 80, 80)
+              pdf.text(
+                `Combo Total: ${entry.totals.calories} kcal  |  Protein: ${entry.totals.protein}g  |  Carbs: ${entry.totals.carbs}g  |  Fat: ${entry.totals.fat}g  |  Fiber: ${entry.totals.fiber}g`,
+                detailX,
+                yPosition
+              )
+              pdf.setTextColor(0, 0, 0)
+              yPosition += 6
+            }
+
+            // 1. Mandatory entries first with 'AND'
+            primaryEntries.forEach((entry, idx) => {
+              if (idx > 0) {
+                checkPageBreak(8)
+                pdf.setFont('helvetica', 'bold')
+                pdf.setFontSize(9)
+                pdf.setTextColor(
+                  pdfPalette.dark[0],
+                  pdfPalette.dark[1],
+                  pdfPalette.dark[2]
+                )
+                pdf.text('AND', marginX + 20, yPosition)
+                pdf.setTextColor(0, 0, 0)
+                yPosition += 5
+              }
+
+              checkPageBreak(estimateEntryHeight(entry))
+              renderEntry(entry, marginX + 8, marginX + 12)
             })
+
+            // 2. Optional entries last, inside a separate bordered box with inline header 'Optional'
+            if (optionalEntries.length > 0) {
+              const boxX = marginX + 5
+              const boxW = pageWidth - rightMargin - boxX
+              const topPad = 6.5
+              const maxPageContentHeight = pageHeight - 20 - (gap + 25)
+
+              const estimatedItemsHeight = optionalEntries.reduce(
+                (sum: number, entry, idx: number) =>
+                  sum + (idx > 0 ? 5 : 0) + estimateEntryHeight(entry),
+                0
+              )
+              const estimatedBoxHeight = topPad + estimatedItemsHeight
+
+              if (
+                yPosition + estimatedBoxHeight > pageHeight - 20 &&
+                estimatedBoxHeight <= maxPageContentHeight
+              ) {
+                pdf.addPage()
+                drawBackground()
+                yPosition = gap + 25
+              } else {
+                checkPageBreak(topPad + 16)
+              }
+
+              const drawOptionalBorder = (
+                topY: number,
+                bottomY: number,
+                isContinuation: boolean
+              ) => {
+                const boxH = Math.max(bottomY - topY, 10)
+                pdf.setDrawColor(
+                  pdfPalette.start[0],
+                  pdfPalette.start[1],
+                  pdfPalette.start[2]
+                )
+                pdf.setLineWidth(0.4)
+                pdf.roundedRect(boxX, topY, boxW, boxH, 2, 2, 'S')
+
+                const headerLabel = isContinuation
+                  ? 'Optional (cont.)'
+                  : 'Optional'
+                pdf.setFont('helvetica', 'bold')
+                pdf.setFontSize(8.5)
+                const labelW = pdf.getTextWidth(headerLabel)
+                const labelPadX = 2
+                const labelX = boxX + 5
+
+                pdf.setFillColor(255, 255, 255)
+                pdf.rect(
+                  labelX - labelPadX,
+                  topY - 2,
+                  labelW + labelPadX * 2,
+                  4,
+                  'F'
+                )
+
+                pdf.setTextColor(
+                  pdfPalette.dark[0],
+                  pdfPalette.dark[1],
+                  pdfPalette.dark[2]
+                )
+                pdf.text(headerLabel, labelX, topY + 1)
+                pdf.setTextColor(0, 0, 0)
+              }
+
+              let segmentTop = yPosition + 1
+              let isContinuation = false
+              yPosition = segmentTop + topPad
+
+              optionalEntries.forEach((entry, idx: number) => {
+                const entryHeight = estimateEntryHeight(entry)
+                const neededHeight = (idx > 0 ? 5 : 0) + entryHeight
+
+                if (yPosition + neededHeight > pageHeight - 20) {
+                  drawOptionalBorder(segmentTop, yPosition - 1, isContinuation)
+                  pdf.addPage()
+                  drawBackground()
+                  yPosition = gap + 25
+                  segmentTop = yPosition
+                  isContinuation = true
+                  yPosition = segmentTop + topPad
+                }
+
+                if (idx > 0) {
+                  pdf.setFont('helvetica', 'bold')
+                  pdf.setFontSize(9)
+                  pdf.setTextColor(
+                    pdfPalette.dark[0],
+                    pdfPalette.dark[1],
+                    pdfPalette.dark[2]
+                  )
+                  pdf.text('OR', boxX + 16, yPosition)
+                  pdf.setTextColor(0, 0, 0)
+                  yPosition += 5
+                }
+
+                renderEntry(entry, boxX + 4, boxX + 8)
+              })
+
+              const boxBottom = yPosition - 1
+              drawOptionalBorder(segmentTop, boxBottom, isContinuation)
+              yPosition = boxBottom + 5
+            }
           }
           yPosition += 2
         })

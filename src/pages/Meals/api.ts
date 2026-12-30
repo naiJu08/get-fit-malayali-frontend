@@ -15,7 +15,7 @@ const buildUrlWithParams = (baseUrl: string, params: QueryParams) => {
   return `${baseUrl}${parseQueryParams(params)}`
 }
 
-const fetchMeals = async (input: QueryParams) => {
+export const fetchMeals = async (input: QueryParams) => {
   const url = buildUrlWithParams(apiUrl.MEALS, { ...input })
   const response = await getData(url)
   return response
@@ -108,7 +108,9 @@ export const getMealDetails = async (id: string | number) => {
   return response
 }
 const fetchMealCategories = async () => {
-  const response = await getData(apiUrl.MEAL_CATEGORIES)
+  const response = await getData(
+    `${apiUrl.MEAL_CATEGORIES}?page=1&per_page=999`
+  )
   return response
 }
 
@@ -116,7 +118,23 @@ export const useMealCategories = () => {
   return useQuery(['meal_categories'], fetchMealCategories)
 }
 
-const fetchServingUnits = async (mealCategoryId?: number) => {
+const DEFAULT_SERVING_UNITS = [
+  'piece',
+  'bowl',
+  'cup',
+  'plate',
+  'slice',
+  'glass',
+  'portion',
+  'serving',
+  'gram',
+  'katori',
+  'ml',
+  'tbsp',
+  'scoop',
+]
+
+export const fetchServingUnits = async (mealCategoryId?: number) => {
   const url =
     mealCategoryId != null
       ? `${apiUrl.SERVING_UNITS}?meal_category_id=${mealCategoryId}`
@@ -132,6 +150,68 @@ export const useServingUnits = (mealCategoryId?: number) => {
     () => fetchServingUnits(mealCategoryId),
     {
       enabled: mealCategoryId != null,
+    }
+  )
+}
+
+export const useServingUnitsForCategories = (mealCategoryIds: number[]) => {
+  const sortedUniqueIds = Array.from(
+    new Set(mealCategoryIds.filter((id) => Number.isFinite(id) && id > 0))
+  ).sort((a, b) => a - b)
+
+  return useQuery(
+    ['serving_units_multi', sortedUniqueIds.join(',')],
+    async () => {
+      if (sortedUniqueIds.length === 0) {
+        try {
+          const res: any = await fetchServingUnits(undefined)
+          const map = res?.serving_units_by_category
+          if (map && typeof map === 'object') {
+            const seen = new Set<string>()
+            const merged: string[] = []
+            Object.values(map).forEach((arr: any) => {
+              if (!Array.isArray(arr)) return
+              arr.forEach((u) => {
+                const s = String(u ?? '').trim()
+                if (s && !seen.has(s.toLowerCase())) {
+                  seen.add(s.toLowerCase())
+                  merged.push(s)
+                }
+              })
+            })
+            if (merged.length > 0) return merged
+          }
+        } catch {
+          // fall back to default units
+        }
+        return DEFAULT_SERVING_UNITS
+      }
+
+      const responses = await Promise.all(
+        sortedUniqueIds.map((id) => fetchServingUnits(id).catch(() => null))
+      )
+      const seen = new Set<string>()
+      const merged: string[] = []
+      responses.forEach((res: any) => {
+        const list = Array.isArray(res?.serving_units)
+          ? res.serving_units
+          : Array.isArray(res)
+            ? res
+            : []
+        list.forEach((u: any) => {
+          const s =
+            typeof u === 'string' ? u.trim() : String(u?.name ?? '').trim()
+          if (s && !seen.has(s.toLowerCase())) {
+            seen.add(s.toLowerCase())
+            merged.push(s)
+          }
+        })
+      })
+
+      return merged.length > 0 ? merged : DEFAULT_SERVING_UNITS
+    },
+    {
+      keepPreviousData: true,
     }
   )
 }

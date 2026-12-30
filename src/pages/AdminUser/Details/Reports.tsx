@@ -1,6 +1,10 @@
 import moment from 'moment'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import jsPDF from 'jspdf'
+import {
+  getComboDisplayLabel,
+  groupDietPlanItems,
+} from '../../../utilities/dietPlanGrouping'
 
 import { DialogModal } from '../../../components/common'
 import { QueryParams } from '../../../common/types'
@@ -1900,6 +1904,7 @@ export default function Reports({
               outside: number
               items: {
                 name: string
+                meal_name: string
                 consumed: boolean
                 status: string
                 calories: number
@@ -1907,6 +1912,9 @@ export default function Reports({
                 consumedQty: number
                 servingUnit: string
                 requirement: string
+                combination_group?: string | null
+                combination_name?: string | null
+                position?: number
               }[]
               outsideItems: {
                 name: string
@@ -1930,17 +1938,26 @@ export default function Reports({
               totalOutside += mealOutside
 
               // Collect item details
-              const itemDetails = assignedItems.map((item: any) => ({
-                name: item?.meal_name || 'Unknown Item',
-                consumed: item?.consumed || false,
-                status: item?.status || 'not_recorded',
-                calories:
-                  item?.consumed_calories || item?.calories_per_serving || 0,
-                assignedQty: item?.assigned_quantity || 0,
-                consumedQty: item?.consumed_quantity || 0,
-                servingUnit: item?.serving_unit || '',
-                requirement: item?.requirement || '',
-              }))
+              const itemDetails = assignedItems.map(
+                (item: any, idx: number) => ({
+                  name: item?.meal_name || 'Unknown Item',
+                  meal_name: item?.meal_name || 'Unknown Item',
+                  consumed: item?.consumed || false,
+                  status: item?.status || 'not_recorded',
+                  calories:
+                    item?.consumed_calories || item?.calories_per_serving || 0,
+                  assignedQty: item?.assigned_quantity || 0,
+                  consumedQty: item?.consumed_quantity || 0,
+                  servingUnit: item?.serving_unit || '',
+                  requirement: item?.requirement || '',
+                  combination_group: item?.combination_group || null,
+                  combination_name: item?.combination_name || null,
+                  position:
+                    item?.position !== undefined && item?.position !== null
+                      ? item.position
+                      : idx,
+                })
+              )
 
               const outsideItemDetails = outsideItems.map((item: any) => ({
                 name: item?.meal_name || 'Unknown Item',
@@ -2022,8 +2039,48 @@ export default function Reports({
               pdf.setFontSize(8)
               pdf.setFont('helvetica', 'normal')
 
-              // Show all items with their status
-              meal.items.forEach((item) => {
+              // Show all items (grouped by combination when present) with their status
+              const groupedPdfEntries = groupDietPlanItems(meal.items)
+              groupedPdfEntries.forEach((entry) => {
+                if (entry.type === 'combination') {
+                  const reqLabel =
+                    entry.requirement === 'mandatory' ? '(M)' : '(O)'
+                  const comboTitle = getComboDisplayLabel(
+                    entry.items,
+                    entry.name
+                  )
+                  pdf.setFont('helvetica', 'bold')
+                  pdf.text(
+                    `    - [Combo] ${comboTitle} ${reqLabel}`,
+                    margin + 8,
+                    yPosition
+                  )
+                  yPosition += 5
+                  pdf.setFont('helvetica', 'normal')
+
+                  entry.items.forEach((item: any, subIdx: number) => {
+                    const statusLabel = item.consumed
+                      ? 'Consumed'
+                      : 'Not Recorded'
+                    const prefix = subIdx === 0 ? '        ' : '      + '
+                    const itemText = `${prefix}${item.name} | ${item.assignedQty} ${item.servingUnit} | ${item.calories} kcal  - ${statusLabel}`
+
+                    const maxWidth = contentWidth - 15
+                    let displayText = itemText
+                    while (
+                      pdf.getTextWidth(displayText) > maxWidth &&
+                      displayText.length > 20
+                    ) {
+                      displayText = displayText.slice(0, -4) + '...'
+                    }
+
+                    pdf.text(displayText, margin + 8, yPosition)
+                    yPosition += 5
+                  })
+                  return
+                }
+
+                const item = entry.item
                 const reqLabel =
                   item.requirement === 'mandatory'
                     ? '(M)'
@@ -2959,9 +3016,19 @@ export default function Reports({
                                                               : '❌'}
                                                           </span>
                                                           <div>
-                                                            <div className="text-xs font-medium text-red-800">
-                                                              {item?.meal_name ||
-                                                                'Unknown Item'}
+                                                            <div className="text-xs font-medium text-red-800 flex items-center gap-1.5 flex-wrap">
+                                                              <span>
+                                                                {item?.meal_name ||
+                                                                  'Unknown Item'}
+                                                              </span>
+                                                              {item?.combination_group && (
+                                                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                                                  Combo
+                                                                  {item?.combination_name
+                                                                    ? `: ${item.combination_name}`
+                                                                    : ''}
+                                                                </span>
+                                                              )}
                                                             </div>
                                                             <div className="text-[10px] text-red-600">
                                                               {
@@ -3083,9 +3150,19 @@ export default function Reports({
                                                               : '⭕'}
                                                           </span>
                                                           <div>
-                                                            <div className="text-xs font-medium text-blue-800">
-                                                              {item?.meal_name ||
-                                                                'Unknown Item'}
+                                                            <div className="text-xs font-medium text-blue-800 flex items-center gap-1.5 flex-wrap">
+                                                              <span>
+                                                                {item?.meal_name ||
+                                                                  'Unknown Item'}
+                                                              </span>
+                                                              {item?.combination_group && (
+                                                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                                                  Combo
+                                                                  {item?.combination_name
+                                                                    ? `: ${item.combination_name}`
+                                                                    : ''}
+                                                                </span>
+                                                              )}
                                                             </div>
                                                             <div className="text-[10px] text-blue-600">
                                                               {
@@ -4130,65 +4207,61 @@ export default function Reports({
                         totalConsumed += mealConsumed
                         totalOutside += mealOutside
 
-                        // Format meal details
+                        // Format meal details (grouping combinations together)
                         const mealTime = mealSlot?.meal_time || 'Meal'
-                        const mealItems = []
+                        const mealItems: string[] = []
+                        const groupedSummaryEntries =
+                          groupDietPlanItems(assignedItems)
 
-                        // Mandatory items with individual status
-                        const mandatoryItems = assignedItems.filter(
-                          (item: any) => item?.requirement === 'mandatory'
-                        )
-                        if (mandatoryItems.length > 0) {
-                          const mandatoryWithStatus = mandatoryItems.map(
-                            (item: any) => {
+                        const formatEntrySummary = (
+                          entry: any,
+                          icon: string,
+                          missedLabel: string
+                        ) => {
+                          if (entry.type === 'combination') {
+                            const memberStrs = entry.items.map((item: any) => {
                               const status = item?.consumed
                                 ? '✅ Completed'
                                 : item?.status === 'not_recorded'
                                   ? '⭕ Not recorded'
-                                  : '❌ Missed'
-                              return `🔴 ${item?.meal_name || 'Unknown Item'} (${status})`
-                            }
-                          )
-                          mealItems.push(mandatoryWithStatus.join(', '))
+                                  : missedLabel
+                              return `${item?.meal_name || 'Unknown Item'} (${status})`
+                            })
+                            return `${icon} Combo(${memberStrs.join(' + ')})`
+                          }
+                          const item = entry.item
+                          const status = item?.consumed
+                            ? '✅ Completed'
+                            : item?.status === 'not_recorded'
+                              ? '⭕ Not recorded'
+                              : missedLabel
+                          return `${icon} ${item?.meal_name || 'Unknown Item'} (${status})`
                         }
 
-                        // Optional items with individual status
-                        const optionalItems = assignedItems.filter(
-                          (item: any) => item?.requirement === 'optional'
+                        const mandatoryEntries = groupedSummaryEntries.filter(
+                          (e) => e.requirement === 'mandatory'
                         )
-                        if (optionalItems.length > 0) {
-                          const optionalWithStatus = optionalItems.map(
-                            (item: any) => {
-                              const status = item?.consumed
-                                ? '✅ Completed'
-                                : item?.status === 'not_recorded'
-                                  ? '⭕ Not taken'
-                                  : '⭕ Not taken'
-                              return `🔵 ${item?.meal_name || 'Unknown Item'} (${status})`
-                            }
+                        if (mandatoryEntries.length > 0) {
+                          mealItems.push(
+                            mandatoryEntries
+                              .map((e) =>
+                                formatEntrySummary(e, '🔴', '❌ Missed')
+                              )
+                              .join(' AND ')
                           )
-                          mealItems.push(optionalWithStatus.join(', '))
                         }
 
-                        // Other items with individual status
-                        const otherItems = assignedItems.filter(
-                          (item: any) =>
-                            !item?.requirement ||
-                            (item?.requirement !== 'mandatory' &&
-                              item?.requirement !== 'optional')
+                        const optionalEntries = groupedSummaryEntries.filter(
+                          (e) => e.requirement === 'optional'
                         )
-                        if (otherItems.length > 0) {
-                          const otherWithStatus = otherItems.map(
-                            (item: any) => {
-                              const status = item?.consumed
-                                ? '✅ Completed'
-                                : item?.status === 'not_recorded'
-                                  ? '⭕ Not recorded'
-                                  : '⭕ Not recorded'
-                              return `⚪ ${item?.meal_name || 'Unknown Item'} (${status})`
-                            }
+                        if (optionalEntries.length > 0) {
+                          mealItems.push(
+                            optionalEntries
+                              .map((e) =>
+                                formatEntrySummary(e, '🔵', '⭕ Not taken')
+                              )
+                              .join(' OR ')
                           )
-                          mealItems.push(otherWithStatus.join(', '))
                         }
 
                         // Outside items with status

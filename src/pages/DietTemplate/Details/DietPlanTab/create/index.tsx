@@ -3,23 +3,32 @@ import {
   FormProvider,
   useForm,
   useFieldArray,
+  useWatch,
   Controller,
 } from 'react-hook-form'
 import { useEffect, useMemo, useState } from 'react'
 import { AutoComplete } from 'qbs-core'
 
 import { dietPlanFormSchema, DietPlanSchema } from './schema'
+import CombinationEntryCard from './CombinationEntryCard'
 import { DialogModal, TextField } from '../../../../../components/common'
 import FormBuilder from '../../../../../components/app/formBuilder'
 import ToggleSwitch from '../../../../../components/common/inputs/ToggleSwitch'
 import { useCreateDietPlan, useDietPlanDetail, useUpdateDietPlan } from '../api'
-import { useMeals } from '../../../../Meals/api'
+import { fetchMeals, getMealDetails } from '../../../../Meals/api'
+import MealAsyncSelect from '../../../../Meals/components/MealAsyncSelect'
+import SearchableSelect from '../../../../../components/common/inputs/SearchableSelect'
 import {
   getMealTimingDetails,
   useMealTimingList,
 } from '../../../../MealTiming/api'
 import Button from '../../../../../components/common/buttons/Button'
 import { useSnackbarManager } from '../../../../../components/common/snackbar'
+import {
+  generateCombinationGroupId,
+  groupDietPlanItems,
+  round2,
+} from '../../../../../utilities/dietPlanGrouping'
 
 const MEAL_TIME_OPTIONS = [
   { id: 'Morning Drink', name: 'Morning Drink', value: 'Morning Drink' },
@@ -32,12 +41,13 @@ const MEAL_TIME_OPTIONS = [
   { id: 'Midnight snack', name: 'Midnight snack', value: 'Midnight snack' },
 ]
 
-const toTitleCase = (value: any) => {
-  if (typeof value !== 'string') return ''
-  return value
-    .toLowerCase()
-    .replace(/\b([a-z])/g, (letter) => letter.toUpperCase())
-}
+const getMealCalories = (meal: any) =>
+  Number(
+    meal?.per_serving?.calories ??
+      meal?.total_calories ??
+      meal?.calories_breakdown?.calories ??
+      0
+  )
 
 const getDayKeys = (
   dayName?: string | null,
@@ -60,6 +70,33 @@ const normalizeMealTime = (value?: string | null) => {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '')
 }
+
+const createEmptySingleEntry = () => ({
+  entry_type: 'single' as const,
+  combination_group: '',
+  combination_name: '',
+  requirement: 'Optional' as const,
+  meal_id: 0,
+  count: 1,
+  items: [] as Array<{ meal_id: number; count: number }>,
+})
+
+const createEmptyCombinationEntry = (
+  firstMealId = 0,
+  firstCount = 1,
+  requirement: 'Optional' | 'Mandatory' = 'Optional'
+) => ({
+  entry_type: 'combination' as const,
+  combination_group: generateCombinationGroupId(),
+  combination_name: '',
+  requirement,
+  meal_id: 0,
+  count: 1,
+  items: [
+    { meal_id: firstMealId, count: firstCount },
+    { meal_id: 0, count: 1 },
+  ],
+})
 
 type Props = {
   isOpen: boolean
@@ -86,7 +123,6 @@ const DietPlanForm = ({
     edit ? rowData?.id : undefined
   )
 
-  // Check if this is creating a meal for a specific day (prefilled day info)
   const isCreatingForSpecificDay = !edit && Boolean(rowData?.day_number)
 
   const durationDays =
@@ -121,6 +157,7 @@ const DietPlanForm = ({
       fiber: (rowData as any)?.fiber ?? '',
       total_calories: (rowData as any)?.total_calories ?? '',
       calories: rowData?.calories ?? '',
+      entries: [createEmptySingleEntry()],
     },
   })
 
@@ -137,13 +174,15 @@ const DietPlanForm = ({
   const { mutate: updateMutate, isLoading: updating } = useUpdateDietPlan()
 
   const {
-    fields: mealFields,
-    append: appendMeal,
-    remove: removeMeal,
-    replace: replaceMeals,
+    fields: entryFields,
+    append: appendEntry,
+    insert: insertEntry,
+    remove: removeEntry,
+    replace: replaceEntries,
+    update: updateEntry,
   } = useFieldArray({
     control,
-    name: 'meals',
+    name: 'entries',
   })
 
   const selectedMealTime = watch('meal_time')
@@ -184,18 +223,77 @@ const DietPlanForm = ({
 
     return fromApi.length > 0 ? (fromApi as any[]) : MEAL_TIME_OPTIONS
   }, [mealTimingListData])
-  const searchParams = {
-    page: 1,
-    per_page: 999,
-    search: '',
-    ordering: '',
-    meal_time: selectedMealTime || undefined,
-    status: 'active',
+
+  const [selectedMealsMap, setSelectedMealsMap] = useState<Record<string, any>>(
+    {}
+  )
+  const [mealVariantsByName, setMealVariantsByName] = useState<
+    Record<string, any[]>
+  >({})
+
+  const loadMealVariants = async (
+    mealName?: string | null,
+    preferredMealTime?: string | null,
+    preferredMealId?: number | string | null
+  ) => {
+    const trimmed = String(mealName ?? '').trim()
+    if (!trimmed) return
+    const key = trimmed.toLowerCase()
+    try {
+      const res: any = await fetchMeals({
+        page: 1,
+        per_page: 50,
+        search: trimmed,
+        status: 'active',
+      } as any)
+      const list = Array.isArray(res?.meals) ? res.meals : []
+      const exactMatches = list.filter(
+        (m: any) =>
+          String(m?.name ?? '')
+            .trim()
+            .toLowerCase() === key && Boolean(m?.serving_unit)
+      )
+      if (exactMatches.length === 0) return
+
+      const prefNorm = normalizeMealTime(preferredMealTime)
+      const prefIdStr = preferredMealId ? String(preferredMealId) : ''
+      const sorted = [...exactMatches].sort((a, b) => {
+        const aExact = prefIdStr && String(a?.id) === prefIdStr ? 0 : 1
+        const bExact = prefIdStr && String(b?.id) === prefIdStr ? 0 : 1
+        if (aExact !== bExact) return aExact - bExact
+        const aMatch =
+          prefNorm && normalizeMealTime(a?.meal_time) === prefNorm ? 0 : 1
+        const bMatch =
+          prefNorm && normalizeMealTime(b?.meal_time) === prefNorm ? 0 : 1
+        return aMatch - bMatch
+      })
+
+      const seenUnits = new Set<string>()
+      const uniqueByUnit: any[] = []
+      sorted.forEach((m) => {
+        const unitKey = String(m.serving_unit).trim().toLowerCase()
+        if (!seenUnits.has(unitKey)) {
+          seenUnits.add(unitKey)
+          uniqueByUnit.push(m)
+        }
+      })
+
+      setMealVariantsByName((prev) => ({
+        ...prev,
+        [key]: uniqueByUnit,
+      }))
+      setSelectedMealsMap((prev) => {
+        const next = { ...prev }
+        uniqueByUnit.forEach((m) => {
+          if (m?.id) next[String(m.id)] = m
+        })
+        return next
+      })
+    } catch {
+      // ignore lookup failures
+    }
   }
 
-  const { data: mealsData, refetch: refetchMeals } = useMeals(
-    searchParams as any
-  )
   const dayOptions = useMemo(() => {
     return dayNumbers.map((value) => ({
       id: String(value),
@@ -293,6 +391,14 @@ const DietPlanForm = ({
 
   useEffect(() => {
     if (!isOpen) return
+
+    if (!edit) {
+      setValue('meal_time_time', selectedMealTime ? selectedMealTimeTime : '', {
+        shouldValidate: false,
+      })
+      return
+    }
+
     const currentMealTimeTime = watch('meal_time_time')
     if (currentMealTimeTime) return
 
@@ -307,6 +413,7 @@ const DietPlanForm = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     isOpen,
+    edit,
     rowData?.meal_time_time,
     selectedMealTime,
     selectedMealTimeTime,
@@ -333,7 +440,7 @@ const DietPlanForm = ({
           setValue('meal_time_time', String(time), { shouldValidate: false })
         }
       } catch {
-        // ignore (fallback is empty)
+        // ignore
       }
     })()
 
@@ -342,33 +449,72 @@ const DietPlanForm = ({
     }
   }, [isOpen, selectedMealTime, selectedMealTimeTime, setValue, watch])
 
-  const allMeals = (mealsData as any)?.meals ?? []
-  const filteredMeals = allMeals
-  const mealsFormValues = (watch('meals') as any[]) ?? []
-  const totalCaloriesFromMeals = mealsFormValues.reduce((sum, m) => {
-    const meal = filteredMeals.find(
-      (fm: any) => String(fm.id) === String(m.meal_id)
-    )
-    const count = Number(m?.count || 1)
-    if (!meal) return sum
+  const entriesFormValues =
+    (useWatch({ control, name: 'entries' }) as any[]) ?? []
 
-    const perServingProtein = Number(
-      meal?.per_serving?.protein ?? meal?.calories_breakdown?.protein ?? 0
-    )
-    const perServingCarbs = Number(
-      meal?.per_serving?.carbs ?? meal?.calories_breakdown?.carbs ?? 0
-    )
-    const perServingFat = Number(
-      meal?.per_serving?.fat ?? meal?.calories_breakdown?.fat ?? 0
-    )
-    const perServingFiber = Number(
-      meal?.per_serving?.fiber ?? meal?.calories_breakdown?.fiber ?? 0
-    )
-    const perServingTotal =
-      perServingProtein + perServingCarbs + perServingFat + perServingFiber
+  const totalCaloriesFromEntries = round2(
+    entriesFormValues.reduce((acc, entry) => {
+      if (entry?.entry_type === 'combination') {
+        const subItems = Array.isArray(entry?.items) ? entry.items : []
+        const comboCal = subItems.reduce((s: number, sub: any) => {
+          const meal = sub?.meal_id
+            ? selectedMealsMap[String(sub.meal_id)]
+            : undefined
+          const count = Number(sub?.count ?? 0)
+          if (!meal || count <= 0) return s
+          return s + getMealCalories(meal) * count
+        }, 0)
+        return acc + comboCal
+      }
+      const meal = entry?.meal_id
+        ? selectedMealsMap[String(entry.meal_id)]
+        : undefined
+      const count = Number(entry?.count ?? 0)
+      if (!meal || count <= 0) return acc
+      return acc + getMealCalories(meal) * count
+    }, 0)
+  )
 
-    return sum + perServingTotal * count
-  }, 0)
+  // Build live slot preview (Mandatory AND ... / Optional ... OR ...)
+  const slotPreview = (() => {
+    const mandatoryLabels: string[] = []
+    const optionalLabels: string[] = []
+
+    entriesFormValues.forEach((entry) => {
+      const isMandatory = entry?.requirement === 'Mandatory'
+      let label = ''
+
+      if (entry?.entry_type === 'combination') {
+        const parts = (Array.isArray(entry?.items) ? entry.items : [])
+          .map((sub: any) => {
+            const meal = sub?.meal_id
+              ? selectedMealsMap[String(sub.meal_id)]
+              : undefined
+            if (!meal?.name) return ''
+            const qty = Number(sub?.count) || 1
+            return qty > 1 ? `${meal.name} × ${qty}` : meal.name
+          })
+          .filter(Boolean)
+        if (parts.length > 0) {
+          label = `(${parts.join(' + ')})`
+        }
+      } else {
+        const meal = entry?.meal_id
+          ? selectedMealsMap[String(entry.meal_id)]
+          : undefined
+        if (meal?.name) {
+          const qty = Number(entry?.count) || 1
+          label = qty > 1 ? `${meal.name} × ${qty}` : meal.name
+        }
+      }
+
+      if (!label) return
+      if (isMandatory) mandatoryLabels.push(label)
+      else optionalLabels.push(label)
+    })
+
+    return { mandatoryLabels, optionalLabels }
+  })()
 
   useEffect(() => {
     if (!selectedMealTime || edit) return
@@ -393,18 +539,9 @@ const DietPlanForm = ({
   }, [selectedMealTime, edit, setValue])
 
   useEffect(() => {
-    if (!edit) return
     if (!isOpen) return
 
-    refetchMeals()
-  }, [edit, isOpen, selectedMealTime, refetchMeals])
-
-  useEffect(() => {
-    if (!isOpen) return
-
-    // In edit mode, always refetch the detail data to get the latest updates
     if (edit && rowData?.id) {
-      console.log('Refetching detail data on modal open...')
       refetchDetail()
     }
 
@@ -413,18 +550,6 @@ const DietPlanForm = ({
         ? ((detailData as any).diet_plan ?? detailData)
         : rowData || {}
 
-    console.log(
-      'Form opening - edit:',
-      edit,
-      'detailData:',
-      detailData,
-      'rowData:',
-      rowData,
-      'source:',
-      source
-    )
-
-    // Store initial day name for resetting after "Add New"
     const dayName =
       source?.day_name || (source?.day_number ? `Day ${source.day_number}` : '')
     setInitialDayName(dayName)
@@ -436,26 +561,90 @@ const DietPlanForm = ({
           ? source.items
           : []
 
-    const mappedMeals =
-      itemsSource.length > 0
-        ? itemsSource.map((it: any) => {
-            const rawReq = it.requirement ?? it.key_requirement
-            const normalizedReq =
-              String(rawReq ?? 'Optional').toLowerCase() === 'mandatory'
-                ? 'Mandatory'
-                : 'Optional'
-            return {
-              meal_id: it.meal_id ?? it.id ?? 0,
-              count: it.quantity ?? it.default_serving_quantity ?? 1,
-              requirement: normalizedReq,
-              protein: '',
-              carbs: '',
-              fat: '',
-              fiber: '',
-              total_calories: '',
-            }
+    if (itemsSource.length > 0) {
+      const seeded: Record<string, any> = {}
+      const idsToHydrate: number[] = []
+      itemsSource.forEach((it: any) => {
+        const mealId = Number(it.meal_id ?? it.id ?? 0)
+        if (!Number.isFinite(mealId) || mealId <= 0) return
+        const mealObj = it.meal ?? it
+        seeded[String(mealId)] = {
+          ...mealObj,
+          id: mealId,
+          name: mealObj?.name ?? it.meal_name ?? it.name ?? '',
+          serving_unit: mealObj?.serving_unit ?? it.serving_unit ?? '',
+          per_serving: mealObj?.per_serving ?? it.per_serving,
+          total_calories: mealObj?.total_calories ?? it.total_calories,
+          calories_breakdown:
+            mealObj?.calories_breakdown ?? it.calories_breakdown,
+        }
+        if (
+          !seeded[String(mealId)].name ||
+          !seeded[String(mealId)].serving_unit ||
+          !seeded[String(mealId)].per_serving
+        ) {
+          idsToHydrate.push(mealId)
+        }
+      })
+      setSelectedMealsMap((prev) => ({ ...prev, ...seeded }))
+      Object.values(seeded).forEach((m: any) => {
+        if (m?.name) {
+          loadMealVariants(m.name, source?.meal_time, m?.id)
+        }
+      })
+
+      if (idsToHydrate.length > 0) {
+        Promise.all(
+          idsToHydrate.map((id) =>
+            getMealDetails(id)
+              .then((res: any) => res?.meal ?? res)
+              .catch(() => null)
+          )
+        ).then((fetched) => {
+          const hydrated: Record<string, any> = {}
+          fetched.forEach((m) => {
+            if (m?.id) hydrated[String(m.id)] = m
           })
-        : []
+          if (Object.keys(hydrated).length > 0) {
+            setSelectedMealsMap((prev) => ({ ...prev, ...hydrated }))
+          }
+        })
+      }
+    }
+
+    const grouped = groupDietPlanItems(itemsSource)
+    const mappedEntries = grouped.map((entry) => {
+      const reqLabel: 'Mandatory' | 'Optional' =
+        entry.requirement === 'mandatory' ? 'Mandatory' : 'Optional'
+      if (entry.type === 'combination') {
+        return {
+          entry_type: 'combination' as const,
+          combination_group: entry.groupKey,
+          combination_name: entry.name || '',
+          requirement: reqLabel,
+          meal_id: 0,
+          count: 1,
+          items: entry.items.map((it: any) => ({
+            meal_id: Number(it.meal_id ?? it.id ?? 0),
+            count: Number(it.quantity ?? it.default_serving_quantity ?? 1),
+          })),
+        }
+      }
+      return {
+        entry_type: 'single' as const,
+        combination_group: '',
+        combination_name: '',
+        requirement: reqLabel,
+        meal_id: Number(entry.item.meal_id ?? entry.item.id ?? 0),
+        count: Number(
+          entry.item.quantity ?? entry.item.default_serving_quantity ?? 1
+        ),
+        items: [] as Array<{ meal_id: number; count: number }>,
+      }
+    })
+
+    const initialEntries =
+      mappedEntries.length > 0 ? mappedEntries : [createEmptySingleEntry()]
 
     reset({
       diet_plan_template_id: Number(
@@ -476,39 +665,10 @@ const DietPlanForm = ({
       fiber: (source as any)?.fiber ?? '',
       total_calories: (source as any)?.total_calories ?? '',
       calories: source?.calories ?? '',
-      meals:
-        mappedMeals.length > 0
-          ? mappedMeals
-          : [
-              {
-                meal_id: 0,
-                count: 1,
-                requirement: 'Optional',
-                protein: '',
-                carbs: '',
-                fat: '',
-                fiber: '',
-                total_calories: '',
-              },
-            ],
+      entries: initialEntries,
     } as any)
 
-    if (mappedMeals.length > 0) {
-      replaceMeals(mappedMeals)
-    } else {
-      replaceMeals([
-        {
-          meal_id: 0,
-          count: 1,
-          requirement: 'Optional',
-          protein: '',
-          carbs: '',
-          fat: '',
-          fiber: '',
-          total_calories: '',
-        },
-      ])
-    }
+    replaceEntries(initialEntries as any)
   }, [
     isOpen,
     planId,
@@ -516,56 +676,87 @@ const DietPlanForm = ({
     rowData,
     detailData,
     reset,
-    replaceMeals,
+    replaceEntries,
     refetchDetail,
   ])
 
   const onSubmit = (values: DietPlanSchema, keepOpen = false) => {
-    // Check for empty meal items and show snackbar error if found
-    const hasEmptyMeals = (values.meals || []).some(
-      (meal) =>
-        (!Number.isFinite(meal.meal_id) || meal.meal_id === 0) &&
-        (!Number.isFinite(meal.count) || meal.count === 0)
-    )
+    const entries = values.entries || []
 
-    if (hasEmptyMeals) {
+    // Check for completely empty single entries
+    const hasEmptySingle = entries.some(
+      (e) =>
+        e.entry_type === 'single' &&
+        (!Number.isFinite(e.meal_id) || e.meal_id === 0)
+    )
+    if (hasEmptySingle) {
       enqueueSnackbar(
         'Please fill all required fields for each meal or remove empty meals',
-        {
-          variant: 'error',
-        }
+        { variant: 'error' }
       )
       return
     }
 
-    // Check if there are any valid meals (both meal_id and count > 0)
-    const hasValidMeals = (values.meals || []).some(
-      (meal) =>
-        Number.isFinite(meal.meal_id) &&
-        meal.meal_id > 0 &&
-        Number.isFinite(meal.count) &&
-        meal.count > 0
-    )
+    // Flatten entries into API items payload with sequential position
+    const itemsPayload: Array<{
+      meal_id: number
+      quantity: number
+      requirement: 'mandatory' | 'optional'
+      combination_group: string | null
+      combination_name: string | null
+      position: number
+    }> = []
 
-    if (!hasValidMeals) {
+    let pos = 0
+    entries.forEach((entry) => {
+      const req: 'mandatory' | 'optional' =
+        entry.requirement === 'Mandatory' ? 'mandatory' : 'optional'
+
+      if (entry.entry_type === 'combination') {
+        const groupKey =
+          (entry.combination_group || '').trim() || generateCombinationGroupId()
+        const comboName = (entry.combination_name || '').trim() || null
+        const validSubs = (entry.items || []).filter(
+          (sub) =>
+            Number.isFinite(sub.meal_id) &&
+            sub.meal_id > 0 &&
+            Number.isFinite(sub.count) &&
+            sub.count > 0
+        )
+        validSubs.forEach((sub) => {
+          itemsPayload.push({
+            meal_id: Number(sub.meal_id),
+            quantity: Number(sub.count),
+            requirement: req,
+            combination_group: groupKey,
+            combination_name: comboName,
+            position: pos++,
+          })
+        })
+      } else if (
+        Number.isFinite(entry.meal_id) &&
+        entry.meal_id > 0 &&
+        Number.isFinite(entry.count) &&
+        entry.count > 0
+      ) {
+        itemsPayload.push({
+          meal_id: Number(entry.meal_id),
+          quantity: Number(entry.count),
+          requirement: req,
+          combination_group: null,
+          combination_name: null,
+          position: pos++,
+        })
+      }
+    })
+
+    if (itemsPayload.length === 0) {
       enqueueSnackbar(
-        'Please fill all required fields for each meal or remove empty meals',
-        {
-          variant: 'error',
-        }
+        'Please add at least one meal or combination before saving',
+        { variant: 'error' }
       )
       return
     }
-
-    const itemsPayload = (values.meals || [])
-      .filter((m: any) => typeof m.meal_id === 'number' && m.meal_id && m.count)
-      .map((m: any) => ({
-        meal_id: m.meal_id as number,
-        quantity: Number(m.count),
-        requirement: (m.requirement === 'Mandatory'
-          ? 'mandatory'
-          : 'optional') as 'mandatory' | 'optional',
-      }))
 
     const payload: any = {
       diet_plan: {
@@ -577,22 +768,18 @@ const DietPlanForm = ({
         calories: values.calories === '' ? null : Number(values.calories),
         notes: values.notes || '',
       },
+      items: itemsPayload,
     }
 
-    if (itemsPayload.length > 0) {
-      payload.items = itemsPayload
-    }
     if (edit && rowData?.id) {
       updateMutate(
         { id: rowData.id, payload },
         {
           onSuccess: async () => {
-            console.log('Update success, refetching detail data...')
             enqueueSnackbar('Diet plan updated successfully', {
               variant: 'success',
             })
             await refetchDetail()
-            console.log('Detail data refetched')
             handleClose()
           },
         }
@@ -604,9 +791,9 @@ const DietPlanForm = ({
             variant: 'success',
           })
           if (keepOpen) {
-            // Keep the form open and reset for new entry with same day
             const currentDayNumber = values.day_number
             const currentDayName = values.day_name || initialDayName
+            const freshEntry = [createEmptySingleEntry()]
             reset({
               diet_plan_template_id: Number(
                 planId ?? values.diet_plan_template_id ?? 0
@@ -623,31 +810,9 @@ const DietPlanForm = ({
               fiber: '',
               total_calories: '',
               calories: '',
-              meals: [
-                {
-                  meal_id: 0,
-                  count: 1,
-                  requirement: 'Optional',
-                  protein: '',
-                  carbs: '',
-                  fat: '',
-                  fiber: '',
-                  total_calories: '',
-                },
-              ],
+              entries: freshEntry,
             } as any)
-            replaceMeals([
-              {
-                meal_id: 0,
-                count: 1,
-                requirement: 'Optional',
-                protein: '',
-                carbs: '',
-                fat: '',
-                fiber: '',
-                total_calories: '',
-              },
-            ])
+            replaceEntries(freshEntry as any)
           } else {
             handleClose()
           }
@@ -699,22 +864,25 @@ const DietPlanForm = ({
   const handleMealTimeChange = (option: any) => {
     const mealTime = option?.value ?? option?.name ?? option?.id ?? ''
     setValue('meal_time', mealTime, { shouldValidate: true })
+    if (!mealTime) {
+      setValue('meal_time_time', '', { shouldValidate: false })
+      return
+    }
 
     const timeFromOption = option?.time
-    if (typeof timeFromOption === 'string') {
+    if (typeof timeFromOption === 'string' && timeFromOption.trim()) {
       setValue('meal_time_time', timeFromOption, { shouldValidate: false })
-    } else if (mealTime) {
+    } else {
+      const normalized = normalizeMealTime(mealTime)
       const match = mealTimeOptions.find(
         (mt: any) =>
           String(mt?.id) === String(mealTime) ||
-          String(mt?.value) === String(mealTime) ||
-          String(mt?.name) === String(mealTime)
+          normalizeMealTime(mt?.value) === normalized ||
+          normalizeMealTime(mt?.name) === normalized
       )
-      if (match?.time) {
-        setValue('meal_time_time', String(match.time), {
-          shouldValidate: false,
-        })
-      }
+      setValue('meal_time_time', match?.time ? String(match.time) : '', {
+        shouldValidate: false,
+      })
     }
 
     if (mealTime) {
@@ -762,7 +930,6 @@ const DietPlanForm = ({
       required: false,
       disabled: true,
     },
-
     {
       name: 'notes',
       label: 'Notes',
@@ -773,6 +940,12 @@ const DietPlanForm = ({
   ]
 
   const showMealsSection = edit || !!selectedMealTime
+
+  // Exclude only other standalone single-meal IDs when picking a standalone single meal
+  const singleEntryMealIds = entriesFormValues
+    .filter((e) => e?.entry_type === 'single')
+    .map((e) => Number(e?.meal_id || 0))
+    .filter((v) => Number.isFinite(v) && v > 0)
 
   return (
     <DialogModal
@@ -856,334 +1029,639 @@ const DietPlanForm = ({
               </div>
 
               <FormBuilder data={formFields} edit={true} spacing />
-              {showMealsSection && (
-                <div className="mt-4">
-                  <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-sm font-semibold">Meals</h3>
-                  </div>
 
-                  {mealFields.map((field, index) => {
-                    const selectedId = watch(`meals.${index}.meal_id` as const)
-                    const selectedMeal = filteredMeals.find(
-                      (m: any) => String(m.id) === String(selectedId)
-                    )
-                    const intakeQty = Number(
-                      watch(`meals.${index}.count` as const) || 1
-                    )
-                    const mealErrors = (errors?.meals as any)?.[index]
-                    const countError = mealErrors?.count
-                    const mealIdError = mealErrors?.meal_id
-                    const selectedIdsAll: number[] = (mealsFormValues || [])
-                      .map((m: any) => Number(m?.meal_id || 0))
-                      .filter((v: number) => Number.isFinite(v) && v > 0)
-                    const selectedIdsExceptCurrent = selectedIdsAll.filter(
-                      (id) => String(id) !== String(selectedId ?? '')
-                    )
-                    let availableMealsForRow = filteredMeals.filter(
-                      (m: any) =>
-                        !selectedIdsExceptCurrent.includes(Number(m?.id || 0))
-                    )
-                    if (
-                      selectedMeal &&
-                      !availableMealsForRow.some(
-                        (m: any) => String(m.id) === String(selectedMeal.id)
-                      )
-                    ) {
-                      availableMealsForRow = [
-                        selectedMeal,
-                        ...availableMealsForRow,
-                      ]
-                    }
+              {showMealsSection &&
+                (() => {
+                  const indexedEntries = entryFields.map((field, index) => ({
+                    field,
+                    index,
+                    entryType:
+                      (entriesFormValues?.[index]?.entry_type as
+                        | 'single'
+                        | 'combination') ||
+                      (field as any)?.entry_type ||
+                      'single',
+                  }))
+                  const singleEntries = indexedEntries.filter(
+                    (item) => item.entryType !== 'combination'
+                  )
+                  const combinationEntries = indexedEntries.filter(
+                    (item) => item.entryType === 'combination'
+                  )
 
-                    const mealOptionsForRow = availableMealsForRow.map(
-                      (meal: any) => ({
-                        ...meal,
-                        name: toTitleCase(meal?.name),
-                      })
-                    )
-
-                    return (
-                      <div
-                        key={field.id}
-                        className="mb-3 rounded border p-2 text-[11px]"
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="font-medium">Meal {index + 1}</span>
-                        </div>
-
-                        <div className="mb-2 flex items-center justify-end">
-                          <Controller
-                            name={`meals.${index}.requirement` as const}
-                            control={control}
-                            render={({ field: { value, onChange } }) => (
-                              <div className="flex items-center gap-2">
-                                <ToggleSwitch
-                                  id={`meals-${index}-requirement`}
-                                  checked={value === 'Mandatory'}
-                                  onChange={(checked: boolean) =>
-                                    onChange(checked ? 'Mandatory' : 'Optional')
-                                  }
-                                />
-                                <span className="text-xxs">
-                                  {value === 'Mandatory'
-                                    ? 'Mandatory'
-                                    : 'Optional'}
-                                </span>
-                              </div>
-                            )}
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
-                          <div className="col-span-2 md:col-span-1">
-                            <label className="block text-[10px] font-medium mb-1">
-                              Meal Name <span className="text-error">*</span>
-                            </label>
-                            <AutoComplete
-                              name={`meals.${index}.meal_id`}
-                              type="custom_search_select"
-                              desc="name"
-                              descId="id"
-                              required
-                              placeholder="Select meal"
-                              data={mealOptionsForRow}
-                              value={
-                                selectedMeal
-                                  ? toTitleCase(selectedMeal.name)
-                                  : ''
-                              }
-                              className="w-full"
-                              onChange={(option: any) => {
-                                const mealId = option?.id ?? option?.value ?? ''
-                                setValue(
-                                  `meals.${index}.meal_id` as const,
-                                  mealId === '' ? 0 : Number(mealId),
-                                  { shouldValidate: true }
-                                )
-                                trigger(`meals.${index}.meal_id`)
-                                refetchMeals()
-                              }}
-                            />
-                            {mealIdError && (
-                              <div className="text-xs text-red-500 mt-1">
-                                {mealIdError?.message as string}
-                              </div>
-                            )}
-                          </div>
-
-                          <div>
-                            <label className="block text-[10px] font-medium mb-1">
-                              Intake quantity{' '}
-                              <span className="text-error">*</span>
-                            </label>
-                            <Controller
-                              name={`meals.${index}.count` as const}
-                              control={control}
-                              render={({ field: { onChange, value } }) => (
-                                <TextField
-                                  id={`meals.${index}.count`}
-                                  name={`meals.${index}.count`}
-                                  maxLength={3}
-                                  type="text"
-                                  placeholder=""
-                                  value={
-                                    value === undefined ||
-                                    value === null ||
-                                    value === 0
-                                      ? ''
-                                      : String(value)
-                                  }
-                                  onChange={(e: any) => {
-                                    const v = e.target.value
-                                    onChange(v === '' ? 0 : Number(v))
-                                    // Trigger validation for both meal_id and count to show errors
-                                    trigger(`meals.${index}.count`)
-                                    trigger(`meals.${index}.meal_id`)
-                                  }}
-                                  allowPositiveOnly
-                                  errors={
-                                    countError
-                                      ? {
-                                          [`meals.${index}.count`]: countError,
-                                        }
-                                      : undefined
-                                  }
-                                />
-                              )}
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[10px] font-medium mb-1">
-                              Serving unit<span className="text-error">*</span>
-                            </label>
-                            <TextField
-                              id={`meals.${index}.serving_unit`}
-                              name={`meals.${index}.serving_unit`}
-                              type="text"
-                              placeholder=""
-                              value={selectedMeal?.serving_unit ?? ''}
-                              disabled
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-medium mb-1">
-                              Total Calorie<span className="text-error">*</span>
-                            </label>
-                            <TextField
-                              id={`meals.${index}.total_calories`}
-                              name={`meals.${index}.total_calories`}
-                              type="text"
-                              placeholder=""
-                              value={
-                                !selectedMeal
-                                  ? ''
-                                  : String(
-                                      Number(
-                                        selectedMeal?.per_serving?.calories ??
-                                          selectedMeal?.total_calories ??
-                                          selectedMeal?.calories_breakdown
-                                            ?.calories ??
-                                          0
-                                      )
-                                    )
-                              }
-                              disabled
-                            />
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                          <div>
-                            <label className="block text-[10px] font-medium mb-1">
-                              Protein<span className="text-error">*</span>
-                            </label>
-                            <TextField
-                              id={`meals.${index}.protein`}
-                              name={`meals.${index}.protein`}
-                              type="text"
-                              placeholder=""
-                              value={
-                                selectedMeal
-                                  ? String(
-                                      (selectedMeal?.per_serving?.protein ??
-                                        selectedMeal?.calories_breakdown
-                                          ?.protein ??
-                                        0) * intakeQty
-                                    )
-                                  : ''
-                              }
-                              disabled
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-medium mb-1">
-                              Carbs<span className="text-error">*</span>
-                            </label>
-                            <TextField
-                              id={`meals.${index}.carbs`}
-                              name={`meals.${index}.carbs`}
-                              type="text"
-                              placeholder=""
-                              value={
-                                selectedMeal
-                                  ? String(
-                                      (selectedMeal?.per_serving?.carbs ??
-                                        selectedMeal?.calories_breakdown
-                                          ?.carbs ??
-                                        0) * intakeQty
-                                    )
-                                  : ''
-                              }
-                              disabled
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-medium mb-1">
-                              Fat<span className="text-error">*</span>
-                            </label>
-                            <TextField
-                              id={`meals.${index}.fat`}
-                              name={`meals.${index}.fat`}
-                              type="text"
-                              placeholder=""
-                              value={
-                                selectedMeal
-                                  ? String(
-                                      (selectedMeal?.per_serving?.fat ??
-                                        selectedMeal?.calories_breakdown?.fat ??
-                                        0) * intakeQty
-                                    )
-                                  : ''
-                              }
-                              disabled
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-medium mb-1">
-                              Fiber<span className="text-error">*</span>
-                            </label>
-                            <TextField
-                              id={`meals.${index}.fiber`}
-                              name={`meals.${index}.fiber`}
-                              type="text"
-                              placeholder=""
-                              value={
-                                selectedMeal
-                                  ? String(
-                                      (selectedMeal?.per_serving?.fiber ??
-                                        selectedMeal?.calories_breakdown
-                                          ?.fiber ??
-                                        0) * intakeQty
-                                    )
-                                  : ''
-                              }
-                              disabled
-                            />
-                          </div>
-                        </div>
-
-                        {mealFields.length > 1 && index > 0 && (
-                          <div className="mb-2 mt-2 flex items-center justify-end">
-                            <button
-                              type="button"
-                              className="text-[10px] text-red-500"
-                              onClick={() => removeMeal(index)}
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        )}
+                  return (
+                    <div className="mt-4">
+                      <div className="mb-3">
+                        <h3 className="text-sm font-semibold text-gray-800">
+                          Meals &amp; Combinations
+                        </h3>
                       </div>
-                    )
-                  })}
 
-                  <div className="mt-2 flex justify-between items-center">
-                    <span className="text-[11px] font-semibold">
-                      Total Calories: {totalCaloriesFromMeals || 0}
-                    </span>
-                    <button
-                      type="button"
-                      className="inline-flex items-center justify-center rounded-full bg-blue-500 px-2.5 py-1 mb-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-1"
-                      onClick={() =>
-                        appendMeal({
-                          meal_id: 0,
-                          count: 1,
-                          requirement: 'Optional',
-                          protein: '',
-                          carbs: '',
-                          fat: '',
-                          fiber: '',
-                          total_calories: '',
-                        })
-                      }
-                      aria-label="Add meal row"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-              )}
+                      {/* Single Meals Section */}
+                      {singleEntries.length > 0 && (
+                        <div className="mb-4 rounded-xl border-2 border-sky-200 bg-sky-50/80 p-3">
+                          <div className="flex items-center justify-between gap-2 mb-2.5">
+                            <div className="flex items-center gap-2">
+                              <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
+                              <h4 className="text-xs font-bold uppercase tracking-wide text-sky-900">
+                                Single Meals
+                              </h4>
+                              <span className="rounded-full bg-sky-200/80 px-2 py-0.5 text-[10px] font-semibold text-sky-900">
+                                {singleEntries.length}
+                              </span>
+                            </div>
+                          </div>
+
+                          {singleEntries.map(({ field, index }, singleIdx) => {
+                            const selectedId = watch(
+                              `entries.${index}.meal_id` as const
+                            )
+                            const selectedMeal = selectedId
+                              ? selectedMealsMap[String(selectedId)]
+                              : undefined
+                            const rawQty = watch(
+                              `entries.${index}.count` as const
+                            )
+                            const intakeQty =
+                              rawQty === undefined ||
+                              rawQty === null ||
+                              rawQty === ('' as any)
+                                ? 0
+                                : Number(rawQty) || 0
+                            const selectedNameKey = String(
+                              selectedMeal?.name ?? ''
+                            )
+                              .trim()
+                              .toLowerCase()
+                            const servingUnitVariants = selectedNameKey
+                              ? mealVariantsByName[selectedNameKey] || []
+                              : []
+                            const hasMultipleServingUnits =
+                              servingUnitVariants.length > 1
+                            const entryError = (errors?.entries as any)?.[index]
+                            const countError = entryError?.count
+                            const mealIdError = entryError?.meal_id
+                            const selectedIdsExceptCurrent =
+                              singleEntryMealIds.filter(
+                                (id) => String(id) !== String(selectedId ?? '')
+                              )
+
+                            return (
+                              <div
+                                key={field.id}
+                                className="mb-2.5 last:mb-0 rounded-lg border border-sky-300 border-l-4 border-l-sky-500 bg-white p-2.5 text-[11px] shadow-sm"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-sky-100">
+                                  <div className="flex items-center gap-2">
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-100 text-sky-800 border border-sky-300">
+                                      Single Meal #{singleIdx + 1}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const currentReq =
+                                          watch(
+                                            `entries.${index}.requirement` as const
+                                          ) || 'Optional'
+                                        updateEntry(
+                                          index,
+                                          createEmptyCombinationEntry(
+                                            Number(selectedId || 0),
+                                            intakeQty > 0 ? intakeQty : 1,
+                                            currentReq
+                                          )
+                                        )
+                                      }}
+                                      className="text-[10px] font-medium text-purple-700 hover:text-purple-900 bg-purple-50 px-2 py-0.5 rounded border border-purple-200"
+                                      title="Turn this single meal into a combination with another food"
+                                    >
+                                      + Combine with another food
+                                    </button>
+                                  </div>
+
+                                  <div className="flex items-center gap-3">
+                                    <Controller
+                                      name={
+                                        `entries.${index}.requirement` as const
+                                      }
+                                      control={control}
+                                      render={({
+                                        field: { value, onChange },
+                                      }) => (
+                                        <div className="flex items-center gap-1.5">
+                                          <ToggleSwitch
+                                            id={`entries-${index}-requirement`}
+                                            checked={value === 'Mandatory'}
+                                            onChange={(checked: boolean) =>
+                                              onChange(
+                                                checked
+                                                  ? 'Mandatory'
+                                                  : 'Optional'
+                                              )
+                                            }
+                                          />
+                                          <span className="text-[10px] font-medium text-gray-700">
+                                            {value === 'Mandatory'
+                                              ? 'Mandatory'
+                                              : 'Optional'}
+                                          </span>
+                                        </div>
+                                      )}
+                                    />
+                                    {entryFields.length > 1 && (
+                                      <button
+                                        type="button"
+                                        className="text-[10px] font-medium text-red-500 hover:text-red-700"
+                                        onClick={() => removeEntry(index)}
+                                      >
+                                        Remove
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
+                                  <div className="col-span-2 md:col-span-1">
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Meal Name{' '}
+                                      <span className="text-error">*</span>
+                                    </label>
+                                    <MealAsyncSelect
+                                      mealTime={selectedMealTime || undefined}
+                                      value={selectedId || ''}
+                                      selectedMeal={selectedMeal}
+                                      excludeIds={selectedIdsExceptCurrent}
+                                      placeholder="Select meal"
+                                      error={
+                                        mealIdError?.message as
+                                          | string
+                                          | undefined
+                                      }
+                                      onChange={(meal: any | null) => {
+                                        if (meal?.id) {
+                                          setSelectedMealsMap((prev) => ({
+                                            ...prev,
+                                            [String(meal.id)]: meal,
+                                          }))
+                                          if (meal?.name) {
+                                            loadMealVariants(
+                                              meal.name,
+                                              selectedMealTime,
+                                              meal.id
+                                            )
+                                          }
+                                        }
+                                        setValue(
+                                          `entries.${index}.meal_id` as const,
+                                          meal?.id ? Number(meal.id) : 0,
+                                          { shouldValidate: true }
+                                        )
+                                        trigger(`entries.${index}.meal_id`)
+                                      }}
+                                    />
+                                    {mealIdError && (
+                                      <div className="text-xs text-red-500 mt-1">
+                                        {mealIdError?.message as string}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Intake quantity{' '}
+                                      <span className="text-error">*</span>
+                                    </label>
+                                    <Controller
+                                      name={`entries.${index}.count` as const}
+                                      control={control}
+                                      render={({
+                                        field: { onChange, value },
+                                      }) => (
+                                        <TextField
+                                          id={`entries.${index}.count`}
+                                          name={`entries.${index}.count`}
+                                          maxLength={3}
+                                          type="text"
+                                          placeholder=""
+                                          value={
+                                            value === undefined ||
+                                            value === null ||
+                                            value === 0
+                                              ? ''
+                                              : String(value)
+                                          }
+                                          onChange={(e: any) => {
+                                            const v = e.target.value
+                                            onChange(v === '' ? 0 : Number(v))
+                                            trigger(`entries.${index}.count`)
+                                            trigger(`entries.${index}.meal_id`)
+                                          }}
+                                          allowPositiveOnly
+                                          errors={
+                                            countError
+                                              ? {
+                                                  [`entries.${index}.count`]:
+                                                    countError,
+                                                }
+                                              : undefined
+                                          }
+                                        />
+                                      )}
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Serving unit
+                                      <span className="text-error">*</span>
+                                    </label>
+                                    {hasMultipleServingUnits ? (
+                                      <SearchableSelect
+                                        options={servingUnitVariants.map(
+                                          (v: any) => ({
+                                            id: v.id,
+                                            name: v.serving_unit,
+                                          })
+                                        )}
+                                        value={selectedMeal?.serving_unit ?? ''}
+                                        placeholder="Select unit"
+                                        searchable={false}
+                                        onChange={(opt) => {
+                                          if (!opt) return
+                                          const variant =
+                                            servingUnitVariants.find(
+                                              (v: any) =>
+                                                String(v.id) === String(opt.id)
+                                            )
+                                          if (variant?.id) {
+                                            setSelectedMealsMap((prev) => ({
+                                              ...prev,
+                                              [String(variant.id)]: variant,
+                                            }))
+                                            setValue(
+                                              `entries.${index}.meal_id` as const,
+                                              Number(variant.id),
+                                              { shouldValidate: true }
+                                            )
+                                            trigger(`entries.${index}.meal_id`)
+                                          }
+                                        }}
+                                      />
+                                    ) : (
+                                      <TextField
+                                        id={`entries.${index}.serving_unit`}
+                                        name={`entries.${index}.serving_unit`}
+                                        type="text"
+                                        placeholder=""
+                                        value={selectedMeal?.serving_unit ?? ''}
+                                        disabled
+                                      />
+                                    )}
+                                  </div>
+
+                                  <div>
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Total Calorie
+                                      <span className="text-error">*</span>
+                                    </label>
+                                    <TextField
+                                      id={`entries.${index}.total_calories`}
+                                      name={`entries.${index}.total_calories`}
+                                      type="text"
+                                      placeholder=""
+                                      value={
+                                        !selectedMeal
+                                          ? ''
+                                          : String(
+                                              round2(
+                                                getMealCalories(selectedMeal) *
+                                                  intakeQty
+                                              )
+                                            )
+                                      }
+                                      disabled
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Protein
+                                      <span className="text-error">*</span>
+                                    </label>
+                                    <TextField
+                                      id={`entries.${index}.protein`}
+                                      name={`entries.${index}.protein`}
+                                      type="text"
+                                      placeholder=""
+                                      value={
+                                        selectedMeal
+                                          ? String(
+                                              round2(
+                                                Number(
+                                                  selectedMeal?.per_serving
+                                                    ?.protein ??
+                                                    selectedMeal
+                                                      ?.calories_breakdown
+                                                      ?.protein ??
+                                                    0
+                                                ) * intakeQty
+                                              )
+                                            )
+                                          : ''
+                                      }
+                                      disabled
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Carbs<span className="text-error">*</span>
+                                    </label>
+                                    <TextField
+                                      id={`entries.${index}.carbs`}
+                                      name={`entries.${index}.carbs`}
+                                      type="text"
+                                      placeholder=""
+                                      value={
+                                        selectedMeal
+                                          ? String(
+                                              round2(
+                                                Number(
+                                                  selectedMeal?.per_serving
+                                                    ?.carbs ??
+                                                    selectedMeal
+                                                      ?.calories_breakdown
+                                                      ?.carbs ??
+                                                    0
+                                                ) * intakeQty
+                                              )
+                                            )
+                                          : ''
+                                      }
+                                      disabled
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Fat<span className="text-error">*</span>
+                                    </label>
+                                    <TextField
+                                      id={`entries.${index}.fat`}
+                                      name={`entries.${index}.fat`}
+                                      type="text"
+                                      placeholder=""
+                                      value={
+                                        selectedMeal
+                                          ? String(
+                                              round2(
+                                                Number(
+                                                  selectedMeal?.per_serving
+                                                    ?.fat ??
+                                                    selectedMeal
+                                                      ?.calories_breakdown
+                                                      ?.fat ??
+                                                    0
+                                                ) * intakeQty
+                                              )
+                                            )
+                                          : ''
+                                      }
+                                      disabled
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-medium mb-1">
+                                      Fiber<span className="text-error">*</span>
+                                    </label>
+                                    <TextField
+                                      id={`entries.${index}.fiber`}
+                                      name={`entries.${index}.fiber`}
+                                      type="text"
+                                      placeholder=""
+                                      value={
+                                        selectedMeal
+                                          ? String(
+                                              round2(
+                                                Number(
+                                                  selectedMeal?.per_serving
+                                                    ?.fiber ??
+                                                    selectedMeal
+                                                      ?.calories_breakdown
+                                                      ?.fiber ??
+                                                    0
+                                                ) * intakeQty
+                                              )
+                                            )
+                                          : ''
+                                      }
+                                      disabled
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {/* Combination Meals Section */}
+                      {combinationEntries.length > 0 && (
+                        <div className="mb-4 rounded-xl border-2 border-purple-200 bg-purple-50/80 p-3">
+                          <div className="flex items-center justify-between gap-2 mb-2.5">
+                            <div className="flex items-center gap-2">
+                              <span className="h-2.5 w-2.5 rounded-full bg-purple-600" />
+                              <h4 className="text-xs font-bold uppercase tracking-wide text-purple-900">
+                                Combination Meals
+                              </h4>
+                              <span className="rounded-full bg-purple-200/80 px-2 py-0.5 text-[10px] font-semibold text-purple-900">
+                                {combinationEntries.length}
+                              </span>
+                            </div>
+                          </div>
+
+                          {combinationEntries.map(
+                            ({ field, index }, comboIdx) => (
+                              <CombinationEntryCard
+                                key={field.id}
+                                entryIndex={index}
+                                displayIndex={comboIdx}
+                                control={control}
+                                watch={watch}
+                                setValue={setValue}
+                                trigger={trigger}
+                                errors={errors}
+                                selectedMealTime={selectedMealTime}
+                                selectedMealsMap={selectedMealsMap}
+                                setSelectedMealsMap={setSelectedMealsMap}
+                                mealVariantsByName={mealVariantsByName}
+                                loadMealVariants={loadMealVariants}
+                                canRemoveEntry={entryFields.length > 1}
+                                onRemoveEntry={() => removeEntry(index)}
+                                onConvertToSingle={(
+                                  remainingMealId,
+                                  remainingCount
+                                ) => {
+                                  const currentReq =
+                                    watch(
+                                      `entries.${index}.requirement` as const
+                                    ) || 'Optional'
+                                  updateEntry(index, {
+                                    entry_type: 'single',
+                                    combination_group: '',
+                                    combination_name: '',
+                                    requirement: currentReq,
+                                    meal_id: remainingMealId,
+                                    count: remainingCount,
+                                    items: [],
+                                  })
+                                }}
+                                onMoveItemToSingle={(
+                                  clickedItem,
+                                  remainingItem,
+                                  clickedIndex
+                                ) => {
+                                  const currentReq =
+                                    watch(
+                                      `entries.${index}.requirement` as const
+                                    ) || 'Optional'
+
+                                  // 3+ items in combination: combo keeps remaining items, clicked item is inserted as a Single Meal below
+                                  if (!remainingItem) {
+                                    insertEntry(index + 1, {
+                                      entry_type: 'single',
+                                      combination_group: '',
+                                      combination_name: '',
+                                      requirement: currentReq,
+                                      meal_id: clickedItem.meal_id,
+                                      count: clickedItem.count,
+                                      items: [],
+                                    })
+                                    return
+                                  }
+
+                                  // 2 items in combination: if the other item is empty, convert combo to just the clicked item as Single Meal
+                                  if (!remainingItem.meal_id) {
+                                    updateEntry(index, {
+                                      entry_type: 'single',
+                                      combination_group: '',
+                                      combination_name: '',
+                                      requirement: currentReq,
+                                      meal_id: clickedItem.meal_id,
+                                      count: clickedItem.count,
+                                      items: [],
+                                    })
+                                    return
+                                  }
+
+                                  // 2 items in combination (both selected or remaining selected): split into two Single Meals preserving original order
+                                  const firstItem =
+                                    clickedIndex === 0
+                                      ? clickedItem
+                                      : remainingItem
+                                  const secondItem =
+                                    clickedIndex === 0
+                                      ? remainingItem
+                                      : clickedItem
+
+                                  updateEntry(index, {
+                                    entry_type: 'single',
+                                    combination_group: '',
+                                    combination_name: '',
+                                    requirement: currentReq,
+                                    meal_id: firstItem.meal_id,
+                                    count: firstItem.count,
+                                    items: [],
+                                  })
+                                  insertEntry(index + 1, {
+                                    entry_type: 'single',
+                                    combination_group: '',
+                                    combination_name: '',
+                                    requirement: currentReq,
+                                    meal_id: secondItem.meal_id,
+                                    count: secondItem.count,
+                                    items: [],
+                                  })
+                                }}
+                              />
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      {/* Live Slot Preview */}
+                      {(slotPreview.mandatoryLabels.length > 0 ||
+                        slotPreview.optionalLabels.length > 0) && (
+                        <div className="mb-3 rounded-lg border border-gray-200 bg-gray-50 p-2.5 text-[11px]">
+                          <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 mb-1">
+                            Slot Preview
+                          </div>
+                          {slotPreview.mandatoryLabels.length > 0 && (
+                            <div className="text-gray-800">
+                              <span className="font-semibold text-green-700">
+                                Mandatory:{' '}
+                              </span>
+                              {slotPreview.mandatoryLabels.map((lbl, idx) => (
+                                <span key={`prev-m-${idx}`}>
+                                  {idx > 0 && (
+                                    <span className="font-semibold text-green-600">
+                                      {' '}
+                                      AND{' '}
+                                    </span>
+                                  )}
+                                  {lbl}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {slotPreview.optionalLabels.length > 0 && (
+                            <div className="text-orange-800 mt-0.5">
+                              <span className="font-semibold">Optional: </span>
+                              {slotPreview.optionalLabels.map((lbl, idx) => (
+                                <span key={`prev-o-${idx}`}>
+                                  {idx > 0 && (
+                                    <span className="font-semibold text-orange-600">
+                                      {' '}
+                                      OR{' '}
+                                    </span>
+                                  )}
+                                  {lbl}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Footer Totals + Quick Add Actions */}
+                      <div className="mt-2 flex flex-wrap justify-between items-center gap-2 pb-2">
+                        <span className="text-[11px] font-semibold text-gray-800">
+                          Total Calories: {totalCaloriesFromEntries || 0}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            className="inline-flex items-center justify-center rounded-md bg-sky-600 px-3 py-1 text-xs font-semibold text-white shadow-sm hover:bg-sky-700"
+                            onClick={() =>
+                              appendEntry(createEmptySingleEntry())
+                            }
+                          >
+                            + Single Meal
+                          </button>
+                          <button
+                            type="button"
+                            className="inline-flex items-center justify-center rounded-md bg-purple-600 px-3 py-1 text-xs font-semibold text-white shadow-sm hover:bg-purple-700"
+                            onClick={() =>
+                              appendEntry(createEmptyCombinationEntry())
+                            }
+                          >
+                            + Combination
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })()}
             </>
           </FormProvider>
         </div>

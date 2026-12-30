@@ -437,7 +437,11 @@ export default function CopyMealsDialog({
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <p className="truncate text-sm font-semibold text-gray-900 capitalize">
+                            <p
+                              className={`truncate text-sm font-semibold text-gray-900 ${
+                                targetType === 'client' ? 'capitalize' : ''
+                              }`}
+                            >
                               {targetType === 'client'
                                 ? formatTitleCase(item.name || item.user_name)
                                 : item.name || item.user_name}
@@ -499,7 +503,11 @@ export default function CopyMealsDialog({
                 <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
                   Destination selected
                 </p>
-                <p className="truncate text-sm font-semibold text-gray-900 capitalize">
+                <p
+                  className={`truncate text-sm font-semibold text-gray-900 ${
+                    targetType === 'client' ? 'capitalize' : ''
+                  }`}
+                >
                   {targetType === 'client'
                     ? formatTitleCase(
                         selectedClientTarget?.user_name ||

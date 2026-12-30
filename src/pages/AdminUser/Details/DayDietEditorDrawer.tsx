@@ -6,6 +6,11 @@ import { useSnackbarManager } from '../../../components/common/snackbar'
 import { useMeals } from '../../Meals/api'
 import { useMealTimingList } from '../../MealTiming/api'
 import { dietOverridesBulk } from '../api'
+import {
+  generateCombinationGroupId,
+  getComboDisplayLabel,
+  groupDietPlanItems,
+} from '../../../utilities/dietPlanGrouping'
 
 const STANDARD_MEAL_TIMES = [
   'Morning Drink',
@@ -24,6 +29,8 @@ interface EditMealItem {
   meal_name: string
   quantity: number
   requirement: 'mandatory' | 'optional'
+  combination_group?: string | null
+  combination_name?: string | null
   serving_unit?: string
   serving_quantity?: number
   per_serving?: {
@@ -35,14 +42,28 @@ interface EditMealItem {
   }
 }
 
+interface EditDietEntry {
+  entry_type: 'single' | 'combination'
+  key: string
+  combination_group?: string | null
+  combination_name?: string
+  requirement: 'mandatory' | 'optional'
+  items: EditMealItem[]
+}
+
 interface EditDietPlan {
   id?: string | number
   meal_time: string
   meal_time_time?: string
   meal_name?: string
   notes?: string
-  items: EditMealItem[]
+  entries: EditDietEntry[]
 }
+
+type ActivePickerTarget =
+  | { mode: 'single'; planIndex: number }
+  | { mode: 'combo'; planIndex: number; entryIndex: number }
+  | null
 
 interface DayDietEditorDrawerProps {
   open: boolean
@@ -54,7 +75,6 @@ interface DayDietEditorDrawerProps {
 
 const formatTitle = (str?: string | null) => {
   if (!str) return ''
-  // If it's all uppercase like legacy 'MID DAY MEAL', convert cleanly
   if (str === str.toUpperCase() && str.toLowerCase() !== str.toUpperCase()) {
     const s = str
       .trim()
@@ -82,6 +102,29 @@ const normalizeMealTimeStr = (str?: string | null) => {
     .replace(/[^a-z0-9]/g, '')
 }
 
+const toEditMealItem = (
+  meal: any,
+  requirement: 'mandatory' | 'optional',
+  combinationGroup?: string | null,
+  combinationName?: string | null
+): EditMealItem => ({
+  meal_id: meal.id,
+  meal_name: meal.name,
+  quantity: 1,
+  requirement,
+  combination_group: combinationGroup || null,
+  combination_name: combinationName || null,
+  serving_unit: meal.serving_unit || '',
+  serving_quantity: meal.default_serving_quantity,
+  per_serving: {
+    calories: Number(meal.per_serving_calories || meal.total_calories) || 0,
+    protein: Number(meal.per_serving_protein) || 0,
+    carbs: Number(meal.per_serving_carbs) || 0,
+    fat: Number(meal.per_serving_fat) || 0,
+    fiber: Number(meal.per_serving_fiber) || 0,
+  },
+})
+
 export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
   open,
   handleClose,
@@ -91,9 +134,7 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
 }) => {
   const { enqueueSnackbar } = useSnackbarManager()
   const [plans, setPlans] = useState<EditDietPlan[]>([])
-  const [activeAddMealIndex, setActiveAddMealIndex] = useState<number | null>(
-    null
-  )
+  const [activePicker, setActivePicker] = useState<ActivePickerTarget>(null)
   const [mealSearchQuery, setMealSearchQuery] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [showMealTimePicker, setShowMealTimePicker] = useState(false)
@@ -105,11 +146,8 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
   } as any)
 
   const activeMealTime =
-    activeAddMealIndex !== null
-      ? plans[activeAddMealIndex]?.meal_time
-      : undefined
+    activePicker !== null ? plans[activePicker.planIndex]?.meal_time : undefined
 
-  // Fetch meals list for adding items, scoped to the active meal time
   const { data: mealsData, isLoading: mealsLoading } = useMeals({
     page: 1,
     per_page: 999,
@@ -129,7 +167,7 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
   // Initialize plans from dayDetail
   useEffect(() => {
     if (!open) {
-      setActiveAddMealIndex(null)
+      setActivePicker(null)
       setMealSearchQuery('')
       setShowMealTimePicker(false)
       return
@@ -184,13 +222,8 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
         }
       )
 
-      const initialPlans: EditDietPlan[] = sortedDietPlans.map((dp: any) => ({
-        id: dp.id,
-        meal_time: dp.meal_time || 'Meal',
-        meal_time_time: dp.meal_time_time || '',
-        meal_name: dp.meal_name || '',
-        notes: dp.notes || '',
-        items: Array.isArray(dp.items)
+      const initialPlans: EditDietPlan[] = sortedDietPlans.map((dp: any) => {
+        const rawItems: EditMealItem[] = Array.isArray(dp.items)
           ? dp.items.map((it: any) => ({
               id: it.id,
               meal_id: it.meal_id,
@@ -198,6 +231,8 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
               quantity: Number(it.quantity) || 1,
               requirement:
                 it.requirement === 'optional' ? 'optional' : 'mandatory',
+              combination_group: it.combination_group || null,
+              combination_name: it.combination_name || null,
               serving_unit: it.serving_unit || '',
               serving_quantity: it.serving_quantity,
               per_serving: it.per_serving
@@ -210,11 +245,41 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
                   }
                 : undefined,
             }))
-          : [],
-      }))
+          : []
+
+        const grouped = groupDietPlanItems(rawItems)
+        const entries: EditDietEntry[] = grouped.map((g) => {
+          if (g.type === 'combination') {
+            return {
+              entry_type: 'combination',
+              key: g.key,
+              combination_group: g.groupKey,
+              combination_name: g.name || '',
+              requirement: g.requirement,
+              items: g.items,
+            }
+          }
+          return {
+            entry_type: 'single',
+            key: g.key,
+            combination_group: null,
+            combination_name: '',
+            requirement: g.requirement,
+            items: [g.item],
+          }
+        })
+
+        return {
+          id: dp.id,
+          meal_time: dp.meal_time || 'Meal',
+          meal_time_time: dp.meal_time_time || '',
+          meal_name: dp.meal_name || '',
+          notes: dp.notes || '',
+          entries,
+        }
+      })
       setPlans(initialPlans)
     } else {
-      // If no plans exist yet for this day, default to empty or standard meal times
       setPlans([])
     }
   }, [open, dayDetail])
@@ -228,16 +293,18 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
     let fiber = 0
 
     plans.forEach((p) => {
-      p.items.forEach((it) => {
-        const qty = it.quantity || 1
-        const ps = it.per_serving
-        if (ps) {
-          calories += (ps.calories || 0) * qty
-          protein += (ps.protein || 0) * qty
-          carbs += (ps.carbs || 0) * qty
-          fat += (ps.fat || 0) * qty
-          fiber += (ps.fiber || 0) * qty
-        }
+      p.entries.forEach((entry) => {
+        entry.items.forEach((it) => {
+          const qty = it.quantity || 1
+          const ps = it.per_serving
+          if (ps) {
+            calories += (ps.calories || 0) * qty
+            protein += (ps.protein || 0) * qty
+            carbs += (ps.carbs || 0) * qty
+            fat += (ps.fat || 0) * qty
+            fiber += (ps.fiber || 0) * qty
+          }
+        })
       })
     })
 
@@ -250,44 +317,144 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
     }
   }, [plans])
 
-  // Add meal item to a plan section
-  const handleAddMealItem = (planIndex: number, meal: any) => {
+  // Add a standalone single meal
+  const handleAddSingleMeal = (planIndex: number, meal: any) => {
     setPlans((prev) => {
       const next = [...prev]
       const plan = { ...next[planIndex] }
-      const currentItems = [...plan.items]
-
-      const newItem: EditMealItem = {
-        meal_id: meal.id,
-        meal_name: meal.name,
-        quantity: 1,
+      const newEntry: EditDietEntry = {
+        entry_type: 'single',
+        key: `single-${meal.id}-${Date.now()}`,
+        combination_group: null,
+        combination_name: '',
         requirement: 'optional',
-        serving_unit: meal.serving_unit || '',
-        serving_quantity: meal.default_serving_quantity,
-        per_serving: {
-          calories:
-            Number(meal.per_serving_calories || meal.total_calories) || 0,
-          protein: Number(meal.per_serving_protein) || 0,
-          carbs: Number(meal.per_serving_carbs) || 0,
-          fat: Number(meal.per_serving_fat) || 0,
-          fiber: Number(meal.per_serving_fiber) || 0,
-        },
+        items: [toEditMealItem(meal, 'optional')],
       }
-
-      plan.items = [...currentItems, newItem]
+      plan.entries = [...plan.entries, newEntry]
       next[planIndex] = plan
       return next
     })
-    setActiveAddMealIndex(null)
+    setActivePicker(null)
     setMealSearchQuery('')
   }
 
-  // Remove meal item
-  const handleRemoveMealItem = (planIndex: number, itemIndex: number) => {
+  // Create a new empty combination container and immediately open its picker
+  const handleCreateCombination = (planIndex: number) => {
+    const groupId = generateCombinationGroupId()
+    let newEntryIdx = 0
     setPlans((prev) => {
       const next = [...prev]
       const plan = { ...next[planIndex] }
-      plan.items = plan.items.filter((_, idx) => idx !== itemIndex)
+      newEntryIdx = plan.entries.length
+      const newCombo: EditDietEntry = {
+        entry_type: 'combination',
+        key: `combo-${groupId}`,
+        combination_group: groupId,
+        combination_name: '',
+        requirement: 'optional',
+        items: [],
+      }
+      plan.entries = [...plan.entries, newCombo]
+      next[planIndex] = plan
+      return next
+    })
+    setActivePicker({ mode: 'combo', planIndex, entryIndex: newEntryIdx })
+    setMealSearchQuery('')
+  }
+
+  // Add a meal into an existing combination entry
+  const handleAddMealToCombo = (
+    planIndex: number,
+    entryIndex: number,
+    meal: any
+  ) => {
+    setPlans((prev) => {
+      const next = [...prev]
+      const plan = { ...next[planIndex] }
+      const entries = [...plan.entries]
+      const target = { ...entries[entryIndex] }
+      const newItem = toEditMealItem(
+        meal,
+        target.requirement,
+        target.combination_group,
+        target.combination_name
+      )
+      target.items = [...target.items, newItem]
+      entries[entryIndex] = target
+      plan.entries = entries
+      next[planIndex] = plan
+      return next
+    })
+    setMealSearchQuery('')
+  }
+
+  // Convert a single entry into a combination entry and open picker for item 2
+  const handleConvertSingleToCombo = (
+    planIndex: number,
+    entryIndex: number
+  ) => {
+    const groupId = generateCombinationGroupId()
+    setPlans((prev) => {
+      const next = [...prev]
+      const plan = { ...next[planIndex] }
+      const entries = [...plan.entries]
+      const cur = entries[entryIndex]
+      entries[entryIndex] = {
+        ...cur,
+        entry_type: 'combination',
+        key: `combo-${groupId}`,
+        combination_group: groupId,
+        combination_name: '',
+        items: cur.items.map((it) => ({
+          ...it,
+          combination_group: groupId,
+        })),
+      }
+      plan.entries = entries
+      next[planIndex] = plan
+      return next
+    })
+    setActivePicker({ mode: 'combo', planIndex, entryIndex })
+    setMealSearchQuery('')
+  }
+
+  // Remove an entire entry (single or combination)
+  const handleRemoveEntry = (planIndex: number, entryIndex: number) => {
+    setPlans((prev) => {
+      const next = [...prev]
+      const plan = { ...next[planIndex] }
+      plan.entries = plan.entries.filter((_, idx) => idx !== entryIndex)
+      next[planIndex] = plan
+      return next
+    })
+    if (
+      activePicker?.mode === 'combo' &&
+      activePicker.planIndex === planIndex &&
+      activePicker.entryIndex === entryIndex
+    ) {
+      setActivePicker(null)
+    }
+  }
+
+  // Remove a sub-item inside a combination
+  const handleRemoveComboSubItem = (
+    planIndex: number,
+    entryIndex: number,
+    itemIndex: number
+  ) => {
+    setPlans((prev) => {
+      const next = [...prev]
+      const plan = { ...next[planIndex] }
+      const entries = [...plan.entries]
+      const entry = { ...entries[entryIndex] }
+      const remaining = entry.items.filter((_, idx) => idx !== itemIndex)
+      if (remaining.length === 0) {
+        plan.entries = entries.filter((_, idx) => idx !== entryIndex)
+      } else {
+        entry.items = remaining
+        entries[entryIndex] = entry
+        plan.entries = entries
+      }
       next[planIndex] = plan
       return next
     })
@@ -296,6 +463,7 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
   // Update item quantity
   const handleUpdateQuantity = (
     planIndex: number,
+    entryIndex: number,
     itemIndex: number,
     newQty: number
   ) => {
@@ -303,32 +471,58 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
     setPlans((prev) => {
       const next = [...prev]
       const plan = { ...next[planIndex] }
-      const items = [...plan.items]
+      const entries = [...plan.entries]
+      const entry = { ...entries[entryIndex] }
+      const items = [...entry.items]
       items[itemIndex] = { ...items[itemIndex], quantity: newQty }
-      plan.items = items
+      entry.items = items
+      entries[entryIndex] = entry
+      plan.entries = entries
       next[planIndex] = plan
       return next
     })
   }
 
-  // Toggle item requirement (mandatory / optional)
-  const handleToggleRequirement = (planIndex: number, itemIndex: number) => {
+  // Toggle entry requirement (mandatory / optional)
+  const handleToggleEntryRequirement = (
+    planIndex: number,
+    entryIndex: number
+  ) => {
     setPlans((prev) => {
       const next = [...prev]
       const plan = { ...next[planIndex] }
-      const items = [...plan.items]
-      const cur = items[itemIndex].requirement
-      items[itemIndex] = {
-        ...items[itemIndex],
-        requirement: cur === 'mandatory' ? 'optional' : 'mandatory',
-      }
-      plan.items = items
+      const entries = [...plan.entries]
+      const entry = { ...entries[entryIndex] }
+      const nextReq: 'mandatory' | 'optional' =
+        entry.requirement === 'mandatory' ? 'optional' : 'mandatory'
+      entry.requirement = nextReq
+      entry.items = entry.items.map((it) => ({ ...it, requirement: nextReq }))
+      entries[entryIndex] = entry
+      plan.entries = entries
       next[planIndex] = plan
       return next
     })
   }
 
-  // Update plan notes
+  const handleUpdateComboName = (
+    planIndex: number,
+    entryIndex: number,
+    name: string
+  ) => {
+    setPlans((prev) => {
+      const next = [...prev]
+      const plan = { ...next[planIndex] }
+      const entries = [...plan.entries]
+      entries[entryIndex] = {
+        ...entries[entryIndex],
+        combination_name: name.slice(0, 80),
+      }
+      plan.entries = entries
+      next[planIndex] = plan
+      return next
+    })
+  }
+
   const handleUpdateNotes = (planIndex: number, notes: string) => {
     setPlans((prev) => {
       const next = [...prev]
@@ -337,12 +531,13 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
     })
   }
 
-  // Remove entire meal time section
   const handleRemoveMealSection = (planIndex: number) => {
     setPlans((prev) => prev.filter((_, idx) => idx !== planIndex))
+    if (activePicker?.planIndex === planIndex) {
+      setActivePicker(null)
+    }
   }
 
-  // Add a new meal time section
   const handleAddMealSection = (mealTime: string) => {
     if (
       plans.some(
@@ -362,13 +557,23 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
       {
         meal_time: mealTime,
         notes: '',
-        items: [],
+        entries: [],
       },
     ])
     setShowMealTimePicker(false)
   }
 
-  // Handle Save
+  // Validate before saving: every combination must have at least 2 foods
+  const hasInvalidCombo = useMemo(
+    () =>
+      plans.some((p) =>
+        p.entries.some(
+          (e) => e.entry_type === 'combination' && e.items.length < 2
+        )
+      ),
+    [plans]
+  )
+
   const handleSave = async () => {
     const subId =
       subscriptionId ||
@@ -379,21 +584,63 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
       return
     }
 
+    if (hasInvalidCombo) {
+      enqueueSnackbar(
+        'Each combination must contain at least 2 foods before saving',
+        { variant: 'error' }
+      )
+      return
+    }
+
     setIsSubmitting(true)
     try {
       const payload = {
         day_number: dayDetail?.day_number,
         date: dayDetail?.date || dayDetail?.day_date,
-        diet_plans: plans.map((p) => ({
-          meal_time: p.meal_time,
-          meal_name: p.meal_name || (p.items[0]?.meal_name ?? undefined),
-          notes: p.notes || undefined,
-          items: p.items.map((it) => ({
-            meal_id: it.meal_id,
-            quantity: it.quantity,
-            requirement: it.requirement,
-          })),
-        })),
+        diet_plans: plans.map((p) => {
+          let pos = 0
+          const flattenedItems: Array<{
+            meal_id: number | string
+            quantity: number
+            requirement: 'mandatory' | 'optional'
+            combination_group: string | null
+            combination_name: string | null
+            position: number
+          }> = []
+
+          p.entries.forEach((entry) => {
+            const isCombo =
+              entry.entry_type === 'combination' && entry.items.length >= 2
+            const groupKey = isCombo
+              ? entry.combination_group || generateCombinationGroupId()
+              : null
+            const comboName = isCombo
+              ? entry.combination_name?.trim() || null
+              : null
+
+            entry.items.forEach((it) => {
+              flattenedItems.push({
+                meal_id: it.meal_id,
+                quantity: it.quantity,
+                requirement: entry.requirement,
+                combination_group: groupKey,
+                combination_name: comboName,
+                position: pos++,
+              })
+            })
+          })
+
+          return {
+            meal_time: p.meal_time,
+            meal_name:
+              p.meal_name ||
+              (flattenedItems[0]
+                ? p.entries[0]?.items[0]?.meal_name
+                : undefined),
+            notes: p.notes || undefined,
+            items: flattenedItems,
+          }
+        }),
       }
 
       await dietOverridesBulk(subId, payload)
@@ -442,15 +689,25 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
         return normalizeMealTimeStr(m.meal_time) === target
       })
     }
-    if (activeAddMealIndex !== null && plans[activeAddMealIndex]) {
-      const currentItems = plans[activeAddMealIndex].items || []
+    if (activePicker !== null && plans[activePicker.planIndex]) {
+      const plan = plans[activePicker.planIndex]
+      // Scope duplicate exclusion:
+      // - For combo mode: exclude only meals already in THAT combo (allows Dosa in 2 different combos)
+      // - For single mode: exclude meals already present as standalone single meals
+      const relevantItems: EditMealItem[] =
+        activePicker.mode === 'combo'
+          ? plan.entries[activePicker.entryIndex]?.items || []
+          : plan.entries
+              .filter((e) => e.entry_type === 'single')
+              .flatMap((e) => e.items)
+
       const selectedMealIds = new Set(
-        currentItems
+        relevantItems
           .map((it) => String(it.meal_id ?? it.id ?? ''))
           .filter((v) => v !== '' && v !== 'undefined')
       )
       const selectedMealNames = new Set(
-        currentItems
+        relevantItems
           .map((it) => it.meal_name?.trim().toLowerCase())
           .filter(Boolean)
       )
@@ -468,7 +725,7 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
       list = list.filter((m) => m.name?.toLowerCase().includes(q))
     }
     return list.slice(0, 50)
-  }, [allMeals, activeMealTime, activeAddMealIndex, plans, mealSearchQuery])
+  }, [allMeals, activeMealTime, activePicker, plans, mealSearchQuery])
 
   const dayDateDisplay = useMemo(() => {
     const d = dayDetail?.date || dayDetail?.day_date
@@ -478,6 +735,85 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
       : d
     return `${formattedDate} (Day ${dayDetail?.day_number ?? ''})`
   }, [dayDetail])
+
+  const renderInlineMealSearch = (
+    title: string,
+    onSelect: (meal: any) => void,
+    mealTimeLabel: string
+  ) => (
+    <div className="bg-emerald-50/50 border border-emerald-200 rounded-xl p-3 mt-2">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-xs font-semibold text-emerald-800">{title}</span>
+        <button
+          type="button"
+          onClick={() => {
+            setActivePicker(null)
+            setMealSearchQuery('')
+          }}
+          className="text-xs text-gray-500 hover:text-gray-800 font-medium"
+        >
+          Done
+        </button>
+      </div>
+
+      <div className="relative mb-2">
+        <input
+          type="text"
+          placeholder="Search meals by name..."
+          value={mealSearchQuery}
+          onChange={(e) => setMealSearchQuery(e.target.value)}
+          className="w-full text-xs px-3 py-2 bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-emerald-500 pr-8"
+          autoFocus
+        />
+        {mealSearchQuery && (
+          <button
+            type="button"
+            onClick={() => setMealSearchQuery('')}
+            className="absolute right-2.5 top-2.5 text-gray-400 hover:text-gray-600 text-xs"
+          >
+            ✕
+          </button>
+        )}
+      </div>
+
+      <div className="max-h-48 overflow-y-auto bg-white border border-gray-200 rounded-lg divide-y divide-gray-100 shadow-inner">
+        {mealsLoading ? (
+          <div className="p-3 text-center text-xs text-gray-400">
+            Loading meals...
+          </div>
+        ) : filteredSearchMeals.length === 0 ? (
+          <div className="p-3 text-center text-xs text-gray-400">
+            {mealSearchQuery
+              ? `No foods found matching "${mealSearchQuery}" in ${formatTitle(mealTimeLabel)}.`
+              : `No foods defined for ${formatTitle(mealTimeLabel)}.`}
+          </div>
+        ) : (
+          filteredSearchMeals.map((meal) => {
+            const cal = meal.per_serving_calories || meal.total_calories || 0
+            return (
+              <button
+                key={meal.id}
+                type="button"
+                onClick={() => onSelect(meal)}
+                className="w-full text-left px-3 py-2 hover:bg-emerald-50/60 flex items-center justify-between text-xs transition-colors"
+              >
+                <div>
+                  <div className="font-medium text-gray-800">{meal.name}</div>
+                  <div className="text-[10px] text-gray-400">
+                    {meal.serving_unit || 'serving'}
+                    {meal.meal_time ? ` • ${meal.meal_time}` : ''}
+                  </div>
+                </div>
+                <div className="text-right font-semibold text-emerald-600 text-xs">
+                  {cal} kcal
+                </div>
+              </button>
+            )
+          })
+        )}
+      </div>
+    </div>
+  )
 
   return (
     <CustomDrawer
@@ -490,7 +826,8 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
       disableSubmit={
         isSubmitting ||
         plans.length === 0 ||
-        plans.some((p) => p.items.length === 0)
+        plans.some((p) => p.entries.length === 0) ||
+        hasInvalidCombo
       }
       actionLoader={isSubmitting}
       actionLabel="Save Changes"
@@ -564,271 +901,561 @@ export const DayDietEditorDrawer: FC<DayDietEditorDrawerProps> = ({
           </div>
         ) : (
           <div className="flex flex-col gap-4">
-            {plans.map((plan, planIdx) => (
-              <div
-                key={`${plan.meal_time}-${planIdx}`}
-                className="bg-white border border-gray-200 rounded-xl shadow-sm p-4 transition-all hover:border-gray-300"
-              >
-                {/* Meal Header */}
-                <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                    <span className="text-sm font-bold text-gray-800 tracking-wide">
-                      {formatTitle(plan.meal_time)}
-                    </span>
-                    {plan.meal_time_time && (
-                      <span className="text-xs text-gray-400">
-                        ({plan.meal_time_time})
+            {plans.map((plan, planIdx) => {
+              const totalItemCount = plan.entries.reduce(
+                (acc, e) => acc + e.items.length,
+                0
+              )
+              return (
+                <div
+                  key={`${plan.meal_time}-${planIdx}`}
+                  className="bg-white border border-gray-200 rounded-xl shadow-sm p-4 transition-all hover:border-gray-300"
+                >
+                  {/* Meal Header */}
+                  <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                      <span className="text-sm font-bold text-gray-800 tracking-wide">
+                        {formatTitle(plan.meal_time)}
                       </span>
-                    )}
-                    <span className="text-[11px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">
-                      {plan.items.length}{' '}
-                      {plan.items.length === 1 ? 'item' : 'items'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveMealSection(planIdx)}
-                      className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                      title="Remove meal section"
-                      aria-label="Remove meal section"
-                    >
-                      <Icons name="trash" className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Items in this meal section */}
-                <div className="mt-3 flex flex-col gap-2">
-                  {plan.items.length === 0 ? (
-                    <div className="text-xs text-gray-400 italic py-2">
-                      No foods added yet for {formatTitle(plan.meal_time)}.
-                    </div>
-                  ) : (
-                    plan.items.map((item, itemIdx) => {
-                      const itemCalories =
-                        (item.per_serving?.calories || 0) * (item.quantity || 1)
-
-                      return (
-                        <div
-                          key={`${item.meal_id}-${itemIdx}`}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 bg-gray-50 rounded-lg border border-gray-100 hover:bg-gray-100/70 transition-colors"
-                        >
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs font-semibold text-gray-800 truncate">
-                                {formatTitle(item.meal_name)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleToggleRequirement(planIdx, itemIdx)
-                                }
-                                className={`text-[10px] font-medium px-2 py-0.5 rounded-full border transition-colors ${
-                                  item.requirement === 'mandatory'
-                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                    : 'bg-blue-50 text-blue-700 border-blue-200'
-                                }`}
-                              >
-                                {item.requirement === 'mandatory'
-                                  ? 'Mandatory'
-                                  : 'Optional'}
-                              </button>
-                            </div>
-                            <div className="text-[11px] text-gray-500 mt-0.5">
-                              {itemCalories > 0 && (
-                                <span className="font-medium text-emerald-600 mr-2">
-                                  {itemCalories} kcal
-                                </span>
-                              )}
-                              {item.serving_unit && (
-                                <span className="text-gray-400">
-                                  ({item.serving_unit})
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Quantity and Actions */}
-                          <div className="flex items-center gap-3">
-                            <div className="flex items-center border rounded-lg bg-white overflow-hidden shadow-2xs">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateQuantity(
-                                    planIdx,
-                                    itemIdx,
-                                    item.quantity - 1
-                                  )
-                                }
-                                disabled={item.quantity <= 1}
-                                className="px-2 py-1 text-gray-600 hover:bg-gray-100 disabled:opacity-30 disabled:cursor-not-allowed text-xs font-bold"
-                              >
-                                -
-                              </button>
-                              <input
-                                type="number"
-                                min={1}
-                                value={item.quantity}
-                                onChange={(e) =>
-                                  handleUpdateQuantity(
-                                    planIdx,
-                                    itemIdx,
-                                    parseInt(e.target.value, 10) || 1
-                                  )
-                                }
-                                className="w-10 text-center text-xs font-semibold text-gray-800 border-x py-1 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateQuantity(
-                                    planIdx,
-                                    itemIdx,
-                                    item.quantity + 1
-                                  )
-                                }
-                                className="px-2 py-1 text-gray-600 hover:bg-gray-100 text-xs font-bold"
-                              >
-                                +
-                              </button>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleRemoveMealItem(planIdx, itemIdx)
-                              }
-                              className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                              title="Delete food item"
-                              aria-label="Delete food item"
-                            >
-                              <Icons name="trash" className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })
-                  )}
-                </div>
-
-                {/* Notes Input for Meal Time */}
-                <div className="mt-3">
-                  <input
-                    type="text"
-                    placeholder="Add special instructions or notes for this meal..."
-                    value={plan.notes || ''}
-                    onChange={(e) => handleUpdateNotes(planIdx, e.target.value)}
-                    className="w-full text-xs px-3 py-1.5 bg-gray-50/70 border border-gray-200 rounded-lg text-gray-700 placeholder-gray-400 focus:outline-none focus:bg-white focus:border-emerald-400"
-                  />
-                  <div className="text-[10px] text-gray-400 mt-0.5 text-right font-medium">
-                    {(plan.notes || '').length}/200 characters
-                  </div>
-                </div>
-
-                {/* Add Food Button / Inline Search Selector */}
-                <div className="mt-3 pt-2 border-t border-gray-100">
-                  {activeAddMealIndex === planIdx ? (
-                    <div className="bg-emerald-50/50 border border-emerald-200 rounded-xl p-3">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-semibold text-emerald-800">
-                          Select Food for {formatTitle(plan.meal_time)}
+                      {plan.meal_time_time && (
+                        <span className="text-xs text-gray-400">
+                          ({plan.meal_time_time})
                         </span>
+                      )}
+                      <span className="text-[11px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">
+                        {totalItemCount}{' '}
+                        {totalItemCount === 1 ? 'item' : 'items'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMealSection(planIdx)}
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                        title="Remove meal section"
+                        aria-label="Remove meal section"
+                      >
+                        <Icons name="trash" className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Entries (Single Meals + Combinations) */}
+                  <div className="mt-3 flex flex-col gap-3">
+                    {plan.entries.length === 0 ? (
+                      <div className="text-xs text-gray-400 italic py-2">
+                        No foods added yet for {formatTitle(plan.meal_time)}.
+                      </div>
+                    ) : (
+                      (() => {
+                        const indexedEntries = plan.entries.map(
+                          (entry, entryIdx) => ({ entry, entryIdx })
+                        )
+                        const singleEntries = indexedEntries.filter(
+                          ({ entry }) => entry.entry_type !== 'combination'
+                        )
+                        const combinationEntries = indexedEntries.filter(
+                          ({ entry }) => entry.entry_type === 'combination'
+                        )
+
+                        return (
+                          <>
+                            {/* Single Meals Section */}
+                            {singleEntries.length > 0 && (
+                              <div className="rounded-xl border border-sky-200 bg-sky-50/75 p-2.5 space-y-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="h-2 w-2 rounded-full bg-sky-500" />
+                                  <span className="text-[10px] font-bold uppercase tracking-wide text-sky-900">
+                                    Single Meals
+                                  </span>
+                                  <span className="rounded-full bg-sky-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-sky-900">
+                                    {singleEntries.length}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-col gap-2">
+                                  {singleEntries.map(({ entry, entryIdx }) => {
+                                    const item = entry.items[0]
+                                    if (!item) return null
+                                    const itemCalories =
+                                      (item.per_serving?.calories || 0) *
+                                      (item.quantity || 1)
+
+                                    return (
+                                      <div
+                                        key={entry.key}
+                                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 bg-white rounded-lg border border-sky-200 border-l-4 border-l-sky-500 shadow-sm transition-colors"
+                                      >
+                                        <div className="flex-1 min-w-0">
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <span className="text-xs font-semibold text-gray-800 truncate">
+                                              {formatTitle(item.meal_name)}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleToggleEntryRequirement(
+                                                  planIdx,
+                                                  entryIdx
+                                                )
+                                              }
+                                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border transition-colors ${
+                                                entry.requirement ===
+                                                'mandatory'
+                                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                                  : 'bg-amber-100 text-amber-800 border-amber-200'
+                                              }`}
+                                            >
+                                              {entry.requirement === 'mandatory'
+                                                ? 'Mandatory'
+                                                : 'Optional'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleConvertSingleToCombo(
+                                                  planIdx,
+                                                  entryIdx
+                                                )
+                                              }
+                                              className="text-[10px] font-medium px-2 py-0.5 rounded-full border border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100"
+                                            >
+                                              + Combine
+                                            </button>
+                                          </div>
+                                          <div className="text-[11px] text-gray-500 mt-0.5">
+                                            {itemCalories > 0 && (
+                                              <span className="font-medium text-emerald-600 mr-2">
+                                                {Math.round(itemCalories)} kcal
+                                              </span>
+                                            )}
+                                            {item.serving_unit && (
+                                              <span className="text-gray-400">
+                                                ({item.serving_unit})
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        <div className="flex items-center gap-3">
+                                          <div className="flex items-center border border-sky-200 rounded-lg bg-white overflow-hidden shadow-2xs">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleUpdateQuantity(
+                                                  planIdx,
+                                                  entryIdx,
+                                                  0,
+                                                  item.quantity - 1
+                                                )
+                                              }
+                                              disabled={item.quantity <= 1}
+                                              className="px-2 py-1 text-gray-600 hover:bg-sky-50 disabled:opacity-30 disabled:cursor-not-allowed text-xs font-bold"
+                                            >
+                                              -
+                                            </button>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              value={item.quantity}
+                                              onChange={(e) =>
+                                                handleUpdateQuantity(
+                                                  planIdx,
+                                                  entryIdx,
+                                                  0,
+                                                  parseInt(
+                                                    e.target.value,
+                                                    10
+                                                  ) || 1
+                                                )
+                                              }
+                                              className="w-10 text-center text-xs font-semibold text-gray-800 border-x border-sky-200 py-1 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleUpdateQuantity(
+                                                  planIdx,
+                                                  entryIdx,
+                                                  0,
+                                                  item.quantity + 1
+                                                )
+                                              }
+                                              className="px-2 py-1 text-gray-600 hover:bg-sky-50 text-xs font-bold"
+                                            >
+                                              +
+                                            </button>
+                                          </div>
+
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleRemoveEntry(
+                                                planIdx,
+                                                entryIdx
+                                              )
+                                            }
+                                            className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                            title="Delete food item"
+                                            aria-label="Delete food item"
+                                          >
+                                            <Icons
+                                              name="trash"
+                                              className="w-3.5 h-3.5"
+                                            />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Combination Meals Section */}
+                            {combinationEntries.length > 0 && (
+                              <div className="rounded-xl border border-purple-200 bg-purple-50/75 p-2.5 space-y-2.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="h-2 w-2 rounded-full bg-purple-600" />
+                                  <span className="text-[10px] font-bold uppercase tracking-wide text-purple-900">
+                                    Combination Meals
+                                  </span>
+                                  <span className="rounded-full bg-purple-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-purple-900">
+                                    {combinationEntries.length}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-col gap-2.5">
+                                  {combinationEntries.map(
+                                    ({ entry, entryIdx }, comboIdx) => {
+                                      const comboCal = entry.items.reduce(
+                                        (sum, it) =>
+                                          sum +
+                                          (it.per_serving?.calories || 0) *
+                                            (it.quantity || 1),
+                                        0
+                                      )
+                                      const isPickerOpen =
+                                        activePicker?.mode === 'combo' &&
+                                        activePicker.planIndex === planIdx &&
+                                        activePicker.entryIndex === entryIdx
+
+                                      return (
+                                        <div
+                                          key={entry.key}
+                                          className="rounded-lg border border-purple-300 border-l-4 border-l-purple-600 bg-white p-3 shadow-sm"
+                                        >
+                                          {/* Combo Header */}
+                                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-purple-100">
+                                            <div className="flex items-center gap-2 flex-1 min-w-[160px]">
+                                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-300 shrink-0">
+                                                Combo #{comboIdx + 1}
+                                              </span>
+                                              <input
+                                                type="text"
+                                                value={
+                                                  entry.combination_name || ''
+                                                }
+                                                onChange={(e) =>
+                                                  handleUpdateComboName(
+                                                    planIdx,
+                                                    entryIdx,
+                                                    e.target.value
+                                                  )
+                                                }
+                                                placeholder={
+                                                  entry.items.length > 0
+                                                    ? getComboDisplayLabel(
+                                                        entry.items
+                                                      )
+                                                    : 'Combo label (optional)'
+                                                }
+                                                className="flex-1 min-w-[120px] text-xs px-2 py-1 bg-white border border-purple-200 rounded focus:outline-none focus:border-purple-500"
+                                              />
+                                            </div>
+
+                                            <div className="flex items-center gap-2">
+                                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 whitespace-nowrap">
+                                                {Math.round(comboCal)} kcal
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleToggleEntryRequirement(
+                                                    planIdx,
+                                                    entryIdx
+                                                  )
+                                                }
+                                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border transition-colors ${
+                                                  entry.requirement ===
+                                                  'mandatory'
+                                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                                    : 'bg-amber-100 text-amber-800 border-amber-200'
+                                                }`}
+                                              >
+                                                {entry.requirement ===
+                                                'mandatory'
+                                                  ? 'Mandatory'
+                                                  : 'Optional'}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleRemoveEntry(
+                                                    planIdx,
+                                                    entryIdx
+                                                  )
+                                                }
+                                                className="p-1 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                                title="Remove combination"
+                                              >
+                                                <Icons
+                                                  name="trash"
+                                                  className="w-3.5 h-3.5"
+                                                />
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {/* Combo Sub-items */}
+                                          <div className="flex flex-col gap-1.5">
+                                            {entry.items.map(
+                                              (item, itemIdx) => {
+                                                const itemCal =
+                                                  (item.per_serving?.calories ||
+                                                    0) * (item.quantity || 1)
+                                                return (
+                                                  <div
+                                                    key={`${item.meal_id}-${itemIdx}`}
+                                                  >
+                                                    {itemIdx > 0 && (
+                                                      <div className="flex justify-center my-0.5">
+                                                        <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-purple-200 text-purple-800 border border-purple-300 font-bold text-[10px]">
+                                                          +
+                                                        </span>
+                                                      </div>
+                                                    )}
+                                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 bg-purple-50/40 rounded-lg border border-purple-200/80 border-l-4 border-l-purple-400">
+                                                      <div className="flex-1 min-w-0">
+                                                        <div className="text-xs font-semibold text-gray-800 truncate">
+                                                          {formatTitle(
+                                                            item.meal_name
+                                                          )}
+                                                        </div>
+                                                        <div className="text-[11px] text-gray-500">
+                                                          {itemCal > 0 && (
+                                                            <span className="font-medium text-emerald-600 mr-2">
+                                                              {Math.round(
+                                                                itemCal
+                                                              )}{' '}
+                                                              kcal
+                                                            </span>
+                                                          )}
+                                                          {item.serving_unit && (
+                                                            <span className="text-gray-400">
+                                                              (
+                                                              {
+                                                                item.serving_unit
+                                                              }
+                                                              )
+                                                            </span>
+                                                          )}
+                                                        </div>
+                                                      </div>
+
+                                                      <div className="flex items-center gap-2">
+                                                        <div className="flex items-center border border-purple-200 rounded-lg bg-white overflow-hidden">
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              handleUpdateQuantity(
+                                                                planIdx,
+                                                                entryIdx,
+                                                                itemIdx,
+                                                                item.quantity -
+                                                                  1
+                                                              )
+                                                            }
+                                                            disabled={
+                                                              item.quantity <= 1
+                                                            }
+                                                            className="px-2 py-0.5 text-gray-600 hover:bg-purple-50 disabled:opacity-30 text-xs font-bold"
+                                                          >
+                                                            -
+                                                          </button>
+                                                          <input
+                                                            type="number"
+                                                            min={1}
+                                                            value={
+                                                              item.quantity
+                                                            }
+                                                            onChange={(e) =>
+                                                              handleUpdateQuantity(
+                                                                planIdx,
+                                                                entryIdx,
+                                                                itemIdx,
+                                                                parseInt(
+                                                                  e.target
+                                                                    .value,
+                                                                  10
+                                                                ) || 1
+                                                              )
+                                                            }
+                                                            className="w-9 text-center text-xs font-semibold text-gray-800 border-x border-purple-200 py-0.5 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                                          />
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              handleUpdateQuantity(
+                                                                planIdx,
+                                                                entryIdx,
+                                                                itemIdx,
+                                                                item.quantity +
+                                                                  1
+                                                              )
+                                                            }
+                                                            className="px-2 py-0.5 text-gray-600 hover:bg-purple-50 text-xs font-bold"
+                                                          >
+                                                            +
+                                                          </button>
+                                                        </div>
+
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            handleRemoveComboSubItem(
+                                                              planIdx,
+                                                              entryIdx,
+                                                              itemIdx
+                                                            )
+                                                          }
+                                                          className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-red-50"
+                                                          title="Remove item from combination"
+                                                        >
+                                                          <Icons
+                                                            name="trash"
+                                                            className="w-3.5 h-3.5"
+                                                          />
+                                                        </button>
+                                                      </div>
+                                                    </div>
+                                                  </div>
+                                                )
+                                              }
+                                            )}
+                                          </div>
+
+                                          {entry.items.length < 2 && (
+                                            <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-2">
+                                              Add at least{' '}
+                                              {2 - entry.items.length} more{' '}
+                                              {2 - entry.items.length === 1
+                                                ? 'food'
+                                                : 'foods'}{' '}
+                                              to complete this combination.
+                                            </div>
+                                          )}
+
+                                          {isPickerOpen ? (
+                                            renderInlineMealSearch(
+                                              `Add Food to Combination (${formatTitle(plan.meal_time)})`,
+                                              (meal) =>
+                                                handleAddMealToCombo(
+                                                  planIdx,
+                                                  entryIdx,
+                                                  meal
+                                                ),
+                                              plan.meal_time
+                                            )
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setActivePicker({
+                                                  mode: 'combo',
+                                                  planIndex: planIdx,
+                                                  entryIndex: entryIdx,
+                                                })
+                                                setMealSearchQuery('')
+                                              }}
+                                              className="mt-2 inline-flex items-center text-[11px] font-semibold text-purple-700 hover:text-purple-900"
+                                            >
+                                              <Icons
+                                                name="plus"
+                                                className="w-3 h-3 mr-1"
+                                              />
+                                              Add Food to Combo
+                                            </button>
+                                          )}
+                                        </div>
+                                      )
+                                    }
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )
+                      })()
+                    )}
+                  </div>
+
+                  {/* Notes Input for Meal Time */}
+                  <div className="mt-3">
+                    <input
+                      type="text"
+                      placeholder="Add special instructions or notes for this meal..."
+                      value={plan.notes || ''}
+                      onChange={(e) =>
+                        handleUpdateNotes(planIdx, e.target.value)
+                      }
+                      className="w-full text-xs px-3 py-1.5 bg-gray-50/70 border border-gray-200 rounded-lg text-gray-700 placeholder-gray-400 focus:outline-none focus:bg-white focus:border-emerald-400"
+                    />
+                    <div className="text-[10px] text-gray-400 mt-0.5 text-right font-medium">
+                      {(plan.notes || '').length}/200 characters
+                    </div>
+                  </div>
+
+                  {/* Add Food / Add Combination Footer */}
+                  <div className="mt-3 pt-2 border-t border-gray-100">
+                    {activePicker?.mode === 'single' &&
+                    activePicker.planIndex === planIdx ? (
+                      renderInlineMealSearch(
+                        `Select Food for ${formatTitle(plan.meal_time)}`,
+                        (meal) => handleAddSingleMeal(planIdx, meal),
+                        plan.meal_time
+                      )
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-3">
                         <button
                           type="button"
                           onClick={() => {
-                            setActiveAddMealIndex(null)
+                            setActivePicker({
+                              mode: 'single',
+                              planIndex: planIdx,
+                            })
                             setMealSearchQuery('')
                           }}
-                          className="text-xs text-gray-400 hover:text-gray-700 font-medium"
+                          className="inline-flex items-center text-xs font-semibold text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md px-2.5 py-1 transition-colors"
                         >
-                          Cancel
+                          <Icons name="plus" className="w-3.5 h-3.5 mr-1" />
+                          Add Single Food
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCreateCombination(planIdx)}
+                          className="inline-flex items-center text-xs font-semibold text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-md px-2.5 py-1 transition-colors"
+                        >
+                          <Icons name="plus" className="w-3.5 h-3.5 mr-1" />
+                          Add Combination
                         </button>
                       </div>
-
-                      {/* Search Bar */}
-                      <div className="relative mb-2">
-                        <input
-                          type="text"
-                          placeholder="Search meals by name..."
-                          value={mealSearchQuery}
-                          onChange={(e) => setMealSearchQuery(e.target.value)}
-                          className="w-full text-xs px-3 py-2 bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-emerald-500 pr-8"
-                          autoFocus
-                        />
-                        {mealSearchQuery && (
-                          <button
-                            type="button"
-                            onClick={() => setMealSearchQuery('')}
-                            className="absolute right-2.5 top-2.5 text-gray-400 hover:text-gray-600 text-xs"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Meals list dropdown */}
-                      <div className="max-h-48 overflow-y-auto bg-white border border-gray-200 rounded-lg divide-y divide-gray-100 shadow-inner">
-                        {mealsLoading ? (
-                          <div className="p-3 text-center text-xs text-gray-400">
-                            Loading meals...
-                          </div>
-                        ) : filteredSearchMeals.length === 0 ? (
-                          <div className="p-3 text-center text-xs text-gray-400">
-                            {mealSearchQuery
-                              ? `No foods found matching "${mealSearchQuery}" in ${formatTitle(plan.meal_time)}.`
-                              : `No foods defined for ${formatTitle(plan.meal_time)}.`}
-                          </div>
-                        ) : (
-                          filteredSearchMeals.map((meal) => {
-                            const cal =
-                              meal.per_serving_calories ||
-                              meal.total_calories ||
-                              0
-                            return (
-                              <button
-                                key={meal.id}
-                                type="button"
-                                onClick={() => handleAddMealItem(planIdx, meal)}
-                                className="w-full text-left px-3 py-2 hover:bg-emerald-50/60 flex items-center justify-between text-xs transition-colors"
-                              >
-                                <div>
-                                  <div className="font-medium text-gray-800">
-                                    {meal.name}
-                                  </div>
-                                  <div className="text-[10px] text-gray-400">
-                                    {meal.serving_unit || 'serving'}
-                                    {meal.meal_time
-                                      ? ` • ${meal.meal_time}`
-                                      : ''}
-                                  </div>
-                                </div>
-                                <div className="text-right font-semibold text-emerald-600 text-xs">
-                                  {cal} kcal
-                                </div>
-                              </button>
-                            )
-                          })
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveAddMealIndex(planIdx)
-                        setMealSearchQuery('')
-                      }}
-                      className="inline-flex items-center text-xs font-semibold text-emerald-600 hover:text-emerald-700 py-1"
-                    >
-                      <Icons name="plus" className="w-3.5 h-3.5 mr-1" />
-                      Add Food / Meal
-                    </button>
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
 

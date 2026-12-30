@@ -20,6 +20,10 @@ import YogaTemplateAssign from '../../YogaTemplate/Assign'
 import { useAuthStore } from '../../../store/authStore'
 import DayDietEditorDrawer from './DayDietEditorDrawer'
 import {
+  getComboDisplayLabel,
+  groupDietPlanItems,
+} from '../../../utilities/dietPlanGrouping'
+import {
   ExerciseThumbnail,
   WorkoutVideoModal,
   WorkoutExerciseItem,
@@ -528,21 +532,44 @@ const DayDetailTabsSection: FC<DayDetailTabsSectionProps> = ({
 
                           {/* ---------- Items ---------- */}
                           {Array.isArray(d?.items) && d.items.length > 0 ? (
-                            <div className="mt-3 space-y-2">
-                              {d.items.map((it: any) => {
+                            (() => {
+                              const groupedEntries = groupDietPlanItems(d.items)
+                              const singleEntries = groupedEntries.filter(
+                                (entry) => entry.type !== 'combination'
+                              )
+                              const combinationEntries = groupedEntries.filter(
+                                (entry) => entry.type === 'combination'
+                              )
+
+                              const renderDietItemCard = (
+                                it: any,
+                                variant: 'single' | 'combo-item' = 'single'
+                              ) => {
                                 const itemStatus = String(
                                   it?.actions?.status || ''
                                 ).toLowerCase()
 
                                 const statusColor =
                                   itemStatus === 'completed'
-                                    ? 'border-green-500'
+                                    ? 'border-l-green-500'
                                     : itemStatus === 'missed' ||
                                         itemStatus === 'failed'
-                                      ? 'border-red-500'
+                                      ? 'border-l-red-500'
                                       : itemStatus === 'in_progress'
-                                        ? 'border-amber-500'
-                                        : 'border-gray-300'
+                                        ? 'border-l-amber-500'
+                                        : variant === 'single'
+                                          ? 'border-l-sky-500'
+                                          : 'border-l-purple-400'
+
+                                const cardTone =
+                                  variant === 'single'
+                                    ? 'border border-sky-200 bg-white shadow-sm'
+                                    : 'border border-purple-200/80 bg-purple-50/40'
+
+                                const reqRaw = String(
+                                  it?.requirement || ''
+                                ).toLowerCase()
+                                const isMandatory = reqRaw === 'mandatory'
 
                                 const dietItemKey = `${d?.id}-${it?.id}`
                                 const isExpanded =
@@ -551,47 +578,49 @@ const DayDetailTabsSection: FC<DayDetailTabsSectionProps> = ({
                                 return (
                                   <div
                                     key={it?.id}
-                                    className={`border-l-2 ${statusColor} bg-gray-50 rounded-lg px-3 py-2 group relative`}
+                                    className={`${cardTone} border-l-4 ${statusColor} rounded-lg px-3 py-2 group relative`}
                                   >
                                     {/* Item Header */}
-                                    <div className="flex items-center justify-between">
-                                      <div className="text-[11px] font-medium text-gray-800">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="text-[11px] font-semibold text-gray-800">
                                         {formatMealName(it?.meal_name)}
                                       </div>
 
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          toggleDietItemDetails(dietItemKey)
-                                        }
-                                        className="text-[10px] text-primary"
-                                      >
-                                        {/* {isExpanded ? 'Hide' : 'Details'} */}
-                                      </button>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        {it?.requirement && (
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded-full text-[9px] font-semibold border ${
+                                              isMandatory
+                                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                                : 'bg-amber-100 text-amber-800 border-amber-200'
+                                            }`}
+                                          >
+                                            {formatMealName(it.requirement)}
+                                          </span>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            toggleDietItemDetails(dietItemKey)
+                                          }
+                                          className="text-[10px] text-primary"
+                                        >
+                                          {/* {isExpanded ? 'Hide' : 'Details'} */}
+                                        </button>
+                                      </div>
                                     </div>
 
-                                    {/* Requirement and Planned Info - Only show when collapsed */}
+                                    {/* Planned Info - Only show when collapsed */}
                                     {!isExpanded && (
-                                      <div className="mt-2 text-[10px] text-gray-600 space-y-1">
-                                        <div>
-                                          <span className="font-medium">
-                                            Requirement:
-                                          </span>{' '}
-                                          {it?.requirement
-                                            ? formatMealName(it.requirement)
-                                            : '--'}
-                                        </div>
-
-                                        <div>
-                                          <span className="font-medium">
-                                            Planned:
-                                          </span>{' '}
-                                          {it?.quantity} x {it?.serving_unit}
-                                          {it?.serving_quantity &&
-                                            it?.serving_quantity !==
-                                              it?.quantity &&
-                                            ` (${it?.serving_quantity} per serving)`}
-                                        </div>
+                                      <div className="mt-1.5 text-[10px] text-gray-600">
+                                        <span className="font-medium text-gray-700">
+                                          Planned:
+                                        </span>{' '}
+                                        {it?.quantity} x {it?.serving_unit}
+                                        {it?.serving_quantity &&
+                                          it?.serving_quantity !==
+                                            it?.quantity &&
+                                          ` (${it?.serving_quantity} per serving)`}
                                       </div>
                                     )}
 
@@ -794,8 +823,106 @@ const DayDetailTabsSection: FC<DayDetailTabsSectionProps> = ({
                                     )}
                                   </div>
                                 )
-                              })}
-                            </div>
+                              }
+
+                              return (
+                                <div className="mt-3 space-y-3">
+                                  {/* Single Meals Section */}
+                                  {singleEntries.length > 0 && (
+                                    <div className="rounded-xl border border-sky-200 bg-sky-50/75 p-2.5 space-y-2">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="h-2 w-2 rounded-full bg-sky-500" />
+                                        <span className="text-[10px] font-bold uppercase tracking-wide text-sky-900">
+                                          Single Meals
+                                        </span>
+                                        <span className="rounded-full bg-sky-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-sky-900">
+                                          {singleEntries.length}
+                                        </span>
+                                      </div>
+
+                                      <div className="space-y-2">
+                                        {singleEntries.map((entry: any) =>
+                                          renderDietItemCard(
+                                            entry.item,
+                                            'single'
+                                          )
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* Combination Meals Section */}
+                                  {combinationEntries.length > 0 && (
+                                    <div className="rounded-xl border border-purple-200 bg-purple-50/75 p-2.5 space-y-2.5">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="h-2 w-2 rounded-full bg-purple-600" />
+                                        <span className="text-[10px] font-bold uppercase tracking-wide text-purple-900">
+                                          Combination Meals
+                                        </span>
+                                        <span className="rounded-full bg-purple-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-purple-900">
+                                          {combinationEntries.length}
+                                        </span>
+                                      </div>
+
+                                      <div className="space-y-2.5">
+                                        {combinationEntries.map(
+                                          (entry: any, comboIdx: number) => (
+                                            <div
+                                              key={entry.key}
+                                              className="rounded-lg border border-purple-300 border-l-4 border-l-purple-600 bg-white p-2.5 shadow-sm space-y-2"
+                                            >
+                                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-purple-100 text-[10px]">
+                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                  <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold border border-purple-300 shrink-0">
+                                                    Combo #{comboIdx + 1}
+                                                  </span>
+                                                  <span className="font-semibold text-purple-950 truncate">
+                                                    {getComboDisplayLabel(
+                                                      entry.items,
+                                                      entry.name
+                                                    )}
+                                                  </span>
+                                                </div>
+                                                <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold whitespace-nowrap shrink-0">
+                                                  {Math.round(
+                                                    entry.totals.calories
+                                                  )}{' '}
+                                                  kcal
+                                                </span>
+                                              </div>
+                                              <div className="space-y-1">
+                                                {entry.items.map(
+                                                  (it: any, idx: number) => (
+                                                    <Fragment
+                                                      key={
+                                                        it?.id ??
+                                                        `${entry.key}-${idx}`
+                                                      }
+                                                    >
+                                                      {idx > 0 && (
+                                                        <div className="flex justify-center py-0.5">
+                                                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-purple-200 text-purple-800 border border-purple-300 text-[10px] font-bold">
+                                                            +
+                                                          </span>
+                                                        </div>
+                                                      )}
+                                                      {renderDietItemCard(
+                                                        it,
+                                                        'combo-item'
+                                                      )}
+                                                    </Fragment>
+                                                  )
+                                                )}
+                                              </div>
+                                            </div>
+                                          )
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })()
                           ) : (
                             <div className="mt-4 text-sm text-gray-400 italic">
                               No items defined for this meal.

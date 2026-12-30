@@ -164,6 +164,7 @@ const DialogModal: React.FC<DialogModalProps> = ({
                   )}
                 </div>
                 <div
+                  data-form-nav-scope="true"
                   className={`flex-1 overflow-y-auto ${
                     small ? 'px-5' : 'px-6'
                   } py-4`}

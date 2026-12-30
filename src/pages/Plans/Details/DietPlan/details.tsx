@@ -5,6 +5,11 @@ import { useParams, useNavigate } from 'react-router-dom'
 import Icons from '../../../../components/common/icons'
 import InfoBox from '../../../../components/app/alertBox/infoBox'
 import { getDietPlanDetails } from './api'
+import {
+  calculateItemNutrition,
+  getComboDisplayLabel,
+  groupDietPlanItems,
+} from '../../../../utilities/dietPlanGrouping'
 
 export default function DietPlanDetails() {
   const { id } = useParams()
@@ -74,7 +79,7 @@ export default function DietPlanDetails() {
               label="Sequence Number"
               value={safeStr(dp?.sequence_number)}
             />
-            <DetailItem label="Meal Time" value={safeStr(dp?.meal_time)} />
+            <DetailItem label="Meal" value={safeStr(dp?.meal_time)} />
             <DetailItem label="Notes" value={safeStr(dp?.notes)} />
           </div>
 
@@ -110,122 +115,159 @@ export default function DietPlanDetails() {
             <div className="mt-4">
               <h2 className="text-lg font-semibold mb-3">Meals in this Slot</h2>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {dp.items.map((it: any) => (
-                  <div
-                    key={it.id}
-                    className="border rounded-lg p-3 bg-white text-sm"
-                  >
-                    <div className="mb-1 text-[16px] flex items-center justify-between">
-                      <div className="font-semibold">
-                        {safeStr(it.meal_name)}
-                      </div>
-                      <span
-                        className={((): string => {
-                          const reqRaw = (
-                            it?.requirement ??
-                            it?.key_requirement ??
-                            ''
-                          )
-                            .toString()
-                            .toLowerCase()
-                          const isMandatory = reqRaw === 'mandatory'
-                          const isOptional = reqRaw === 'optional'
-                          const color = isMandatory
-                            ? 'text-red-600'
-                            : isOptional
-                              ? 'text-green-600'
-                              : 'text-gray-400'
-                          return `${color} font-semibold text-sm`
-                        })()}
+                {groupDietPlanItems(dp.items).map((entry) => {
+                  const isMandatory = entry.requirement === 'mandatory'
+                  const reqBadge = (
+                    <span
+                      className={`${
+                        isMandatory ? 'text-red-600' : 'text-green-600'
+                      } font-semibold text-sm`}
+                    >
+                      {isMandatory ? 'Mandatory' : 'Optional'}
+                    </span>
+                  )
+
+                  if (entry.type === 'combination') {
+                    return (
+                      <div
+                        key={entry.key}
+                        className="border border-indigo-200 rounded-lg p-3 bg-indigo-50/25 text-sm"
                       >
-                        {(() => {
-                          const reqRaw = (
-                            it?.requirement ??
-                            it?.key_requirement ??
-                            ''
-                          )
-                            .toString()
-                            .toLowerCase()
-                          if (reqRaw === 'mandatory') return 'Mandatory'
-                          if (reqRaw === 'optional') return 'Optional'
-                          return '--'
-                        })()}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-xs mb-2">
-                      <div>
-                        <div className="text-gray-500">Quantity</div>
-                        <div>{safeStr(it.quantity)}</div>
-                      </div>
-                    </div>
-                    <div className="mt-3 pt-3 border-t border-gray-200">
-                      <div className="text-xs font-semibold text-gray-600 uppercase tracking-wide mb-2">
-                        Nutrition
-                      </div>
-                      <div className="bg-gray-50 rounded-md p-3">
-                        <div className="grid grid-cols-2 gap-2 text-xs">
-                          <div>
-                            <div className="text-gray-500">Protein</div>
-                            <div>
-                              {(() => {
-                                const qty = Number(it?.quantity) || 1
-                                const v = Number(it?.per_serving?.protein) || 0
-                                return (v * qty).toFixed(2)
-                              })()}
-                            </div>
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-700 border border-indigo-200">
+                              Combination
+                            </span>
+                            <span className="font-semibold text-[16px] text-gray-900">
+                              {getComboDisplayLabel(entry.items, entry.name)}
+                            </span>
                           </div>
-                          <div>
-                            <div className="text-gray-500">Carbs</div>
-                            <div>
-                              {(() => {
-                                const qty = Number(it?.quantity) || 1
-                                const v = Number(it?.per_serving?.carbs) || 0
-                                return (v * qty).toFixed(2)
-                              })()}
-                            </div>
+                          {reqBadge}
+                        </div>
+
+                        <div className="flex flex-col gap-2 mb-3">
+                          {entry.items.map((it: any, idx: number) => {
+                            const nut = calculateItemNutrition(
+                              it,
+                              Number(it?.quantity) || 1
+                            )
+                            return (
+                              <div
+                                key={it.id ?? `${entry.key}-${idx}`}
+                                className="rounded-md border border-indigo-100 bg-white p-2.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between font-semibold text-gray-800 mb-1">
+                                  <span>
+                                    {safeStr(it.meal_name)}
+                                    {it.serving_unit
+                                      ? ` (${it.serving_unit})`
+                                      : ''}
+                                  </span>
+                                  <span className="text-gray-600">
+                                    Qty: {safeStr(it.quantity)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-3 text-[11px] text-gray-500">
+                                  <span className="font-semibold text-emerald-700">
+                                    {nut.calories.toFixed(2)} kcal
+                                  </span>
+                                  <span>P: {nut.protein.toFixed(2)}g</span>
+                                  <span>C: {nut.carbs.toFixed(2)}g</span>
+                                  <span>F: {nut.fat.toFixed(2)}g</span>
+                                  <span>Fi: {nut.fiber.toFixed(2)}g</span>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+
+                        <div className="pt-2.5 border-t border-indigo-200">
+                          <div className="text-xs font-semibold text-indigo-700 uppercase tracking-wide mb-2">
+                            Combined Nutrition
                           </div>
-                          <div>
-                            <div className="text-gray-500">Fat</div>
-                            <div>
-                              {(() => {
-                                const qty = Number(it?.quantity) || 1
-                                const v = Number(it?.per_serving?.fat) || 0
-                                return (v * qty).toFixed(2)
-                              })()}
+                          <div className="bg-white rounded-md p-2.5 border border-indigo-100">
+                            <div className="grid grid-cols-2 gap-2 text-xs">
+                              <div>
+                                <div className="text-gray-500">Protein</div>
+                                <div>{entry.totals.protein.toFixed(2)}</div>
+                              </div>
+                              <div>
+                                <div className="text-gray-500">Carbs</div>
+                                <div>{entry.totals.carbs.toFixed(2)}</div>
+                              </div>
+                              <div>
+                                <div className="text-gray-500">Fat</div>
+                                <div>{entry.totals.fat.toFixed(2)}</div>
+                              </div>
+                              <div>
+                                <div className="text-gray-500">Fiber</div>
+                                <div>{entry.totals.fiber.toFixed(2)}</div>
+                              </div>
                             </div>
-                          </div>
-                          <div>
-                            <div className="text-gray-500">Fiber</div>
-                            <div>
-                              {(() => {
-                                const qty = Number(it?.quantity) || 1
-                                const v = Number(it?.per_serving?.fiber) || 0
-                                return (v * qty).toFixed(2)
-                              })()}
+                            <div className="mt-2 flex items-center gap-2 text-sm font-semibold">
+                              <span>Total Calories :</span>
+                              <span>{entry.totals.calories.toFixed(2)}</span>
                             </div>
                           </div>
                         </div>
-                        <div className="mt-3 flex items-center gap-4 text-sm">
-                          <div className="font-semibold">Total Calories :</div>
-                          <div className="font-semibold">
-                            {(() => {
-                              const qty = Number(it?.quantity) || 1
-                              const calPer = Number(it?.per_serving?.calories)
-                              if (!isNaN(calPer))
-                                return (calPer * qty).toFixed(2)
-                              const p = Number(it?.per_serving?.protein) || 0
-                              const c = Number(it?.per_serving?.carbs) || 0
-                              const f = Number(it?.per_serving?.fat) || 0
-                              const fi = Number(it?.per_serving?.fiber) || 0
-                              const cal = p * 4 + c * 4 + f * 9 + fi * 2
-                              return (cal * qty).toFixed(2)
-                            })()}
+                      </div>
+                    )
+                  }
+
+                  const it = entry.item
+                  return (
+                    <div
+                      key={entry.key}
+                      className="border rounded-lg p-3 bg-white text-sm"
+                    >
+                      <div className="mb-1 text-[16px] flex items-center justify-between">
+                        <div className="font-semibold">
+                          {safeStr(it.meal_name)}
+                        </div>
+                        {reqBadge}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs mb-2">
+                        <div>
+                          <div className="text-gray-500">Quantity</div>
+                          <div>{safeStr(it.quantity)}</div>
+                        </div>
+                      </div>
+                      <div className="mt-3 pt-3 border-t border-gray-200">
+                        <div className="text-xs font-semibold text-gray-600 uppercase tracking-wide mb-2">
+                          Nutrition
+                        </div>
+                        <div className="bg-gray-50 rounded-md p-3">
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            <div>
+                              <div className="text-gray-500">Protein</div>
+                              <div>{entry.totals.protein.toFixed(2)}</div>
+                            </div>
+                            <div>
+                              <div className="text-gray-500">Carbs</div>
+                              <div>{entry.totals.carbs.toFixed(2)}</div>
+                            </div>
+                            <div>
+                              <div className="text-gray-500">Fat</div>
+                              <div>{entry.totals.fat.toFixed(2)}</div>
+                            </div>
+                            <div>
+                              <div className="text-gray-500">Fiber</div>
+                              <div>{entry.totals.fiber.toFixed(2)}</div>
+                            </div>
+                          </div>
+                          <div className="mt-3 flex items-center gap-4 text-sm">
+                            <div className="font-semibold">
+                              Total Calories :
+                            </div>
+                            <div className="font-semibold">
+                              {entry.totals.calories.toFixed(2)}
+                            </div>
                           </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           )}
